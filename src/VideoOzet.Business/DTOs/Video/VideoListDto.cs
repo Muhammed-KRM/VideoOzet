@@ -15,6 +15,7 @@ public class VideoListDto
     public KaynakKullanimTuru KullanimTuru { get; set; } = KaynakKullanimTuru.DogrudanReferans;
     public IndekslemeTuru IndekslemeTuru { get; set; } = IndekslemeTuru.HamKaynak;
     public string? OrijinalDil { get; set; } = "tr";
+    public bool CeviriHazirMi { get; set; }
     public string? SttModel { get; set; }
     public int? TranskriptKaliteSkoru { get; set; }
     public string? TranskriptKaynakNotu { get; set; }

@@ -1,5 +1,5 @@
-<!-- 3 Sekmeli Kaynak Ekleme Alanı -->
-<div class="mb-4 grid grid-cols-1 sm:grid-cols-3 gap-1.5 p-1.5 rounded-xl bg-slate-900/95 border border-slate-700/80 shadow-inner">
+<!-- 5 Sekmeli Kaynak Ekleme Alanı -->
+<div class="mb-4 grid grid-cols-2 sm:grid-cols-5 gap-1.5 p-1.5 rounded-xl bg-slate-900/95 border border-slate-700/80 shadow-inner">
   <button
     type="button"
     (click)="activeTab = 'file'"
@@ -15,6 +15,22 @@
     class="py-2 px-3 rounded-lg text-xs sm:text-sm transition-all flex items-center justify-center gap-2 cursor-pointer"
   >
     <span>▶️ YouTube'da Ara &amp; Link Ekle</span>
+  </button>
+  <button
+    type="button"
+    (click)="activeTab = 'academic'"
+    [class]="activeTab === 'academic' ? 'bg-emerald-600 text-white shadow shadow-emerald-600/30 font-semibold' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'"
+    class="py-2 px-3 rounded-lg text-xs sm:text-sm transition-all flex items-center justify-center gap-2 cursor-pointer"
+  >
+    <span>📚 Makale &amp; Araştırma</span>
+  </button>
+  <button
+    type="button"
+    (click)="activeTab = 'ai-scout'"
+    [class]="activeTab === 'ai-scout' ? 'bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white shadow shadow-violet-600/30 font-semibold' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'"
+    class="py-2 px-3 rounded-lg text-xs sm:text-sm transition-all flex items-center justify-center gap-2 cursor-pointer"
+  >
+    <span>✨ AI Kaynak Araştır</span>
   </button>
   <button
     type="button"
@@ -183,7 +199,27 @@
   ></app-url-import>
 </div>
 
-<!-- Sekme 3: Kendi Sitem / Direct URL -->
+<!-- Sekme 3: Akademik Makale ve Web Kaynak Keşfi -->
+<div *ngIf="activeTab === 'academic'">
+  <app-academic-browser
+    [egitimId]="egitimId"
+    [kullanimTuru]="selectedKullanimTuru"
+    [indekslemeTuru]="selectedIndekslemeTuru"
+    (importComplete)="onRemoteImportComplete()"
+  ></app-academic-browser>
+</div>
+
+<!-- Sekme 4: AI Kaynak Araştır -->
+<div *ngIf="activeTab === 'ai-scout'">
+  <app-ai-source-scout
+    [egitimId]="egitimId"
+    [kullanimTuru]="selectedKullanimTuru"
+    [indekslemeTuru]="selectedIndekslemeTuru"
+    (importComplete)="onRemoteImportComplete()"
+  ></app-ai-source-scout>
+</div>
+
+<!-- Sekme 5: Kendi Sitem / Direct URL -->
 <div *ngIf="activeTab === 'direct-url'">
   <app-url-import
     [egitimId]="egitimId"

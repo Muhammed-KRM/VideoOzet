@@ -347,6 +347,8 @@ public class StudioQaService : IStudioQaService
         {
             sb.AppendLine("=== SERİ GENEL KONUSU VE [YAZAR-TEZİ] ===");
             sb.AppendLine(contentRequest.Konu);
+            if (!string.IsNullOrWhiteSpace(contentRequest.PlanlamaBrifi))
+                sb.AppendLine($"Araştırma ve Planlama Brifi:\n{contentRequest.PlanlamaBrifi.Trim()}");
             if (!string.IsNullOrWhiteSpace(contentRequest.EkTonTalimati))
                 sb.AppendLine($"Ek Ton/Üslup: {contentRequest.EkTonTalimati}");
             if (!string.IsNullOrWhiteSpace(latestPlan?.OnayTalimati))
@@ -507,6 +509,8 @@ public class StudioQaService : IStudioQaService
         {
             sb.AppendLine("=== KULLANICI KONUSU VE [YAZAR-TEZİ] ===");
             sb.AppendLine(contentRequest.Konu);
+            if (!string.IsNullOrWhiteSpace(contentRequest.PlanlamaBrifi))
+                sb.AppendLine($"Araştırma ve Planlama Brifi:\n{contentRequest.PlanlamaBrifi.Trim()}");
             if (!string.IsNullOrWhiteSpace(contentRequest.EkTonTalimati))
                 sb.AppendLine($"Ek Ton Talimatı: {contentRequest.EkTonTalimati}");
             sb.AppendLine();

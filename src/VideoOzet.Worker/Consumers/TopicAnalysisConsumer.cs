@@ -25,6 +25,7 @@ public class TopicAnalysisConsumer : IConsumer<TopicAnalysisRequestedEvent>
     private readonly ISynthesisProvider _synthesisProvider;
     private readonly ISourceTopicMapper _topicMapper;
     private readonly ISourceContextBuilder? _sourceContextBuilder;
+    private readonly IPlanningBriefAssistantService? _planningBriefAssistant;
     private readonly ILogService _logService;
     private readonly ILogger<TopicAnalysisConsumer> _logger;
 
@@ -34,7 +35,8 @@ public class TopicAnalysisConsumer : IConsumer<TopicAnalysisRequestedEvent>
         ISourceTopicMapper topicMapper,
         ILogService logService,
         ILogger<TopicAnalysisConsumer> logger,
-        ISourceContextBuilder? sourceContextBuilder = null)
+        ISourceContextBuilder? sourceContextBuilder = null,
+        IPlanningBriefAssistantService? planningBriefAssistant = null)
     {
         _dbContext = dbContext;
         _synthesisProvider = synthesisProvider;
@@ -42,6 +44,7 @@ public class TopicAnalysisConsumer : IConsumer<TopicAnalysisRequestedEvent>
         _logService = logService;
         _logger = logger;
         _sourceContextBuilder = sourceContextBuilder;
+        _planningBriefAssistant = planningBriefAssistant;
     }
 
     public async Task Consume(ConsumeContext<TopicAnalysisRequestedEvent> context)
@@ -108,9 +111,27 @@ public class TopicAnalysisConsumer : IConsumer<TopicAnalysisRequestedEvent>
             var combinedSources = allSourcesData;
             if (_sourceContextBuilder != null)
             {
-                var queries = new List<string> { request.Konu };
-                if (!string.IsNullOrWhiteSpace(request.EkTonTalimati))
-                    queries.Add(request.EkTonTalimati);
+                List<string> queries;
+                if (!string.IsNullOrWhiteSpace(request.PlanlamaBrifi))
+                {
+                    var courseLanguages = structuredCards?
+                        .Select(c => c.Dil)
+                        .Where(d => !string.IsNullOrWhiteSpace(d))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+
+                    queries = _planningBriefAssistant != null
+                        ? (await _planningBriefAssistant.ExtractRagSearchQueriesAsync(request.Konu, request.PlanlamaBrifi, courseLanguages, context.CancellationToken)).ToList()
+                        : PlanningBriefAssistantService.ExtractDeterministicQueries(request.Konu, request.PlanlamaBrifi).ToList();
+                }
+                else
+                {
+                    queries = new List<string>();
+                    if (!string.IsNullOrWhiteSpace(request.Konu))
+                        queries.Add(request.Konu);
+                    if (!string.IsNullOrWhiteSpace(request.EkTonTalimati))
+                        queries.Add(request.EkTonTalimati);
+                }
 
                 var sourceContext = await _sourceContextBuilder.BuildContextAsync(
                     message.EgitimId,
@@ -136,7 +157,7 @@ public class TopicAnalysisConsumer : IConsumer<TopicAnalysisRequestedEvent>
             }
 
             // 3. [YAZAR-TEZİ VE KURGU DİREKTİFİ] enjeksiyonu ile AI Analizi (Reduce)
-            var authorThesisPromptInput = BuildAuthorThesisDirective(request.Konu, request.EkTonTalimati, request.HedefKitle);
+            var authorThesisPromptInput = BuildAuthorThesisDirective(request.Konu, request.PlanlamaBrifi, request.EkTonTalimati, request.HedefKitle);
             var analizJsonStr = await _synthesisProvider.AnalyzeTopicAsync(authorThesisPromptInput, combinedSources, context.CancellationToken);
             var analizData = LlmJson.Deserialize<JsonElement>(analizJsonStr);
             if (analizData.ValueKind != JsonValueKind.Object)
@@ -202,10 +223,16 @@ public class TopicAnalysisConsumer : IConsumer<TopicAnalysisRequestedEvent>
         }
     }
 
-    private static string BuildAuthorThesisDirective(string? konu, string? ekTonTalimati, string? hedefKitle)
+    private static string BuildAuthorThesisDirective(string? konu, string? planlamaBrifi, string? ekTonTalimati, string? hedefKitle)
     {
         var sb = new StringBuilder();
         sb.AppendLine($"[YAZAR-TEZİ VE KURGU DİREKTİFİ]: {(string.IsNullOrWhiteSpace(konu) ? "Genel Eğitim İçeriği" : konu.Trim())}");
+        if (!string.IsNullOrWhiteSpace(planlamaBrifi))
+        {
+            sb.AppendLine("[KULLANICI ARAŞTIRMA VE PLANLAMA BRİFİ — EKSENLER, AĞIRLIKLAR VE KARŞILAŞTIRMA KURGUSU]:");
+            sb.AppendLine(planlamaBrifi.Trim());
+            sb.AppendLine("(NOT: Yukarıdaki brifteki tüm içerik, eksen, ağırlık ve karşılaştırma kurallarına %100 uy; ancak yanıt formatı kesinlikle sistem şemasındaki saf JSON olmalıdır.)");
+        }
         if (!string.IsNullOrWhiteSpace(ekTonTalimati))
         {
             sb.AppendLine($"[EK TON, ÜSLUP VE PERSPEKTİF TALİMATI]: {ekTonTalimati.Trim()}");

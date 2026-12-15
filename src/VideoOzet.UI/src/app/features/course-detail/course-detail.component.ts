@@ -38,8 +38,13 @@ export class CourseDetailComponent implements OnInit, OnDestroy {
 
   // 2. Akıllı Planlayıcı Modu (Çoklu Video Serisi)
   seriesOdak: string = '';
+  seriesPlanlamaBrifi: string = '';
   seriesHedefKitle: string = 'genel';
   seriesEkTon: string = '';
+  isSplittingPrompt: boolean = false;
+  showRawPromptSplitter: boolean = false;
+  rawPromptToSplit: string = '';
+  splitPromptInfo: string = '';
   isPlanningSeries: boolean = false;
   planStatus: string = '';
   planProgress: number = 0;
@@ -73,6 +78,8 @@ export class CourseDetailComponent implements OnInit, OnDestroy {
   private pollIntervalId: any;
   isRecovering: boolean = false;
   isReindexing: boolean = false;
+  isTranslatingAll: boolean = false;
+  translatingItemIds = new Set<string>();
   recoveryFeedback: string = '';
   videoProgressMap: { [videoId: string]: { yuzde?: number, mevcutAdim?: number, toplamAdim?: number, mesaj?: string, sonAsama?: string, durum?: string } } = {};
 
@@ -92,6 +99,31 @@ export class CourseDetailComponent implements OnInit, OnDestroy {
       this.subs.push(
         this.signalRService.pipelineStageChanged$.subscribe(data => {
           if (data && data.videoId) {
+            if (data.asama === 'Ceviri') {
+              const target = this.egitim?.videos?.find((v: any) => v.id === data.videoId);
+              if (data.durum === 'Tamamlandi') {
+                this.translatingItemIds.delete(data.videoId);
+                if (target) {
+                  target.ceviriHazirMi = true;
+                  target.mesaj = data.mesaj || target.mesaj;
+                }
+                if (this.isKaynakModalOpen && this.selectedKaynakId === data.videoId && target) {
+                  this.openKaynakDetayModal(target, 'cevirisi');
+                }
+              } else if (data.durum === 'Hata') {
+                this.translatingItemIds.delete(data.videoId);
+                if (target && data.mesaj) {
+                  target.mesaj = data.mesaj;
+                }
+              } else {
+                this.translatingItemIds.add(data.videoId);
+                if (target && data.mesaj) {
+                  target.mesaj = data.mesaj;
+                }
+              }
+              return;
+            }
+
             const existing = this.videoProgressMap[data.videoId] || {};
             const isError = data.durum === 'Hata' || data.asama === 'Hata';
 
@@ -560,6 +592,7 @@ export class CourseDetailComponent implements OnInit, OnDestroy {
     
     const payload = {
       odak: this.seriesOdak,
+      planlamaBrifi: this.seriesPlanlamaBrifi,
       hedefKitle: this.seriesHedefKitle,
       ekTonTalimati: this.seriesEkTon
     };
@@ -578,6 +611,39 @@ export class CourseDetailComponent implements OnInit, OnDestroy {
         this.isPlanningSeries = false;
         this.planProgress = 0;
         this.planError = 'İstek gönderilemedi. Sunucu bağlantısında sorun var.';
+      }
+    });
+  }
+
+  splitPromptIntoFields() {
+    this.planError = '';
+    this.splitPromptInfo = '';
+
+    const sourceText =
+      this.rawPromptToSplit.trim() ||
+      this.seriesPlanlamaBrifi.trim() ||
+      this.seriesOdak.trim();
+
+    if (!sourceText) {
+      this.showRawPromptSplitter = !this.showRawPromptSplitter;
+      return;
+    }
+
+    this.isSplittingPrompt = true;
+    this.apiService.splitSeriesPrompt(sourceText).subscribe({
+      next: (res) => {
+        this.seriesOdak = res?.odak || this.seriesOdak;
+        this.seriesPlanlamaBrifi = res?.planlamaBrifi || this.seriesPlanlamaBrifi;
+        this.seriesEkTon = res?.ekTonTalimati || this.seriesEkTon;
+        this.showRawPromptSplitter = false;
+        this.rawPromptToSplit = '';
+        this.isSplittingPrompt = false;
+        this.splitPromptInfo = 'Prompt 3 alana ayrıştırıldı — kontrol edip düzenleyebilirsiniz.';
+      },
+      error: (err) => {
+        console.error('Prompt ayrıştırma hatası:', err);
+        this.isSplittingPrompt = false;
+        this.planError = err?.error?.mesaj || 'Prompt alanlara ayrıştırılamadı.';
       }
     });
   }
@@ -690,6 +756,78 @@ export class CourseDetailComponent implements OnInit, OnDestroy {
         this.isReindexing = false;
         console.error('Yeniden indeksleme hatası:', err);
         alert('Yeniden indeksleme başlatılırken bir hata oluştu.');
+      }
+    });
+  }
+
+  isForeignSource(v: any): boolean {
+    return !!v?.orijinalDil && v.orijinalDil.toLowerCase() !== 'tr';
+  }
+
+  isTranslatingItem(v: any): boolean {
+    return !!v?.id && this.translatingItemIds.has(v.id);
+  }
+
+  get untranslatedForeignCount(): number {
+    if (!this.egitim || !this.egitim.videos) return 0;
+    return this.egitim.videos.filter((v: any) =>
+      this.isItemCompleted(v) && this.isForeignSource(v) && !v.ceviriHazirMi
+    ).length;
+  }
+
+  translateSingleItem(item: any, force: boolean = false, event?: MouseEvent) {
+    if (event) event.stopPropagation();
+    if (!item?.id || this.translatingItemIds.has(item.id)) return;
+
+    const tip: 'video' | 'dokuman' = item.tip === 'video' ? 'video' : 'dokuman';
+    this.translatingItemIds.add(item.id);
+    this.recoveryFeedback = '';
+
+    this.apiService.translateKaynak(this.egitimId, tip, item.id, force).subscribe({
+      next: (res) => {
+        this.translatingItemIds.delete(item.id);
+        this.recoveryFeedback = res?.message || res?.mesaj || 'Kaynak Türkçe çeviri kuyruğuna alındı.';
+        setTimeout(() => {
+          if (this.recoveryFeedback === (res?.message || res?.mesaj || 'Kaynak Türkçe çeviri kuyruğuna alındı.')) {
+            this.recoveryFeedback = '';
+          }
+        }, 8000);
+      },
+      error: (err) => {
+        this.translatingItemIds.delete(item.id);
+        console.error('Tekil çeviri hatası:', err);
+        alert(err?.error?.message || 'Kaynak çeviriye alınırken bir hata oluştu.');
+      }
+    });
+  }
+
+  translateAllFiles() {
+    if (this.isTranslatingAll) return;
+    const count = this.untranslatedForeignCount;
+    const msg = count > 0
+      ? `Çevrilmemiş ${count} yabancı kaynağın (video/doküman) ham metni Türkçeye çevrilecek. Orijinal RAG indeksi korunacaktır. Devam edilsin mi?`
+      : 'Bu eğitimdeki tüm yabancı kaynakların çeviri durumu kontrol edilecek ve eksikler çevrilecektir. Devam edilsin mi?';
+
+    if (!confirm(msg)) {
+      return;
+    }
+
+    this.isTranslatingAll = true;
+    this.recoveryFeedback = '';
+
+    this.apiService.translateAllEgitimFiles(this.egitimId, false).subscribe({
+      next: (res) => {
+        this.isTranslatingAll = false;
+        this.recoveryFeedback = res?.message || res?.mesaj || 'Yabancı kaynaklar Türkçe çeviri kuyruğuna alındı.';
+        this.loadEgitim(true);
+        setTimeout(() => {
+          this.recoveryFeedback = '';
+        }, 10000);
+      },
+      error: (err) => {
+        this.isTranslatingAll = false;
+        console.error('Toplu çeviri hatası:', err);
+        alert(err?.error?.message || 'Toplu çeviri başlatılırken bir hata oluştu.');
       }
     });
   }

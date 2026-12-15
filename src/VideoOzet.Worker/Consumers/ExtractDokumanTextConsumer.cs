@@ -4,10 +4,13 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using System;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using UglyToad.PdfPig;
+using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
+using UglyToad.PdfPig.DocumentLayoutAnalysis.WordExtractor;
 using VideoOzet.Business.Events;
 using VideoOzet.Business.Exceptions;
 using VideoOzet.Business.Helpers;
@@ -340,10 +343,81 @@ public class ExtractDokumanTextConsumer : IConsumer<DocumentUploadedEvent>
         {
             foreach (var page in document.GetPages())
             {
-                sb.AppendLine(page.Text);
+                string pageText = string.Empty;
+                try
+                {
+                    pageText = ContentOrderTextExtractor.GetText(page) ?? string.Empty;
+                }
+                catch
+                {
+                    pageText = string.Empty;
+                }
+
+                if (string.IsNullOrWhiteSpace(pageText) || LooksSpaceless(pageText))
+                {
+                    try
+                    {
+                        var wordText = string.Join(" ", page.GetWords(NearestNeighbourWordExtractor.Instance).Select(w => w.Text));
+                        if (!string.IsNullOrWhiteSpace(wordText) && !LooksSpaceless(wordText))
+                        {
+                            pageText = wordText;
+                        }
+                        else
+                        {
+                            var defaultWordsText = string.Join(" ", page.GetWords().Select(w => w.Text));
+                            if (!string.IsNullOrWhiteSpace(defaultWordsText) && (string.IsNullOrWhiteSpace(pageText) || !LooksSpaceless(defaultWordsText)))
+                            {
+                                pageText = defaultWordsText;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+
+                if (string.IsNullOrWhiteSpace(pageText))
+                {
+                    pageText = page.Text ?? string.Empty;
+                }
+
+                if (!string.IsNullOrWhiteSpace(pageText))
+                {
+                    sb.AppendLine(pageText);
+                }
             }
         }
         return sb.ToString();
+    }
+
+    private static bool LooksSpaceless(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+
+        int latinLetters = 0;
+        int nonSpaceChars = 0;
+        int spaces = 0;
+
+        foreach (char ch in text)
+        {
+            if (char.IsWhiteSpace(ch))
+            {
+                spaces++;
+                continue;
+            }
+
+            nonSpaceChars++;
+            if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (char.IsLetter(ch) && ch < 0x0250))
+            {
+                latinLetters++;
+            }
+        }
+
+        if (latinLetters < 80 || nonSpaceChars == 0)
+            return false;
+
+        if (latinLetters < nonSpaceChars * 0.5)
+            return false;
+
+        return spaces < latinLetters / 25;
     }
 
     private string ExtractTextFromDocx(string filePath)

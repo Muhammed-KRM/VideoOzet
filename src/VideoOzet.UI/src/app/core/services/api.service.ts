@@ -3,10 +3,18 @@ import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import { environment } from '../../../environments/environment';
 import {
+  AcademicImportOutcome,
+  AcademicImportRequest,
+  AcademicSearchResponse,
   ImportRemoteVideosRequestDto,
   ImportRemoteVideosResponseDto,
   InspectRemoteUrlRequestDto,
   InspectRemoteUrlResponseDto,
+  ScoutBulkImportOutcome,
+  ScoutBulkImportRequest,
+  SourceScoutRequest,
+  SourceScoutResponse,
+  WebArticleImportRequest,
   YouTubeDurationFilter,
   YouTubeSearchResponseDto,
   YouTubeVideoDetailDto
@@ -100,6 +108,16 @@ export class ApiService {
 
   reindexEgitimFiles(egitimId: string): Observable<any> {
     return this.http.post<any>(`${this.baseUrl}/egitimler/${egitimId}/dosyalar/yeniden-indeksle`, {});
+  }
+
+  translateKaynak(egitimId: string, tip: 'video' | 'dokuman', id: string, force: boolean = false): Observable<any> {
+    const params = new HttpParams().set('force', String(force));
+    return this.http.post<any>(`${this.baseUrl}/egitimler/${egitimId}/dosyalar/${tip}/${id}/cevir`, {}, { params });
+  }
+
+  translateAllEgitimFiles(egitimId: string, force: boolean = false): Observable<any> {
+    const params = new HttpParams().set('force', String(force));
+    return this.http.post<any>(`${this.baseUrl}/egitimler/${egitimId}/dosyalar/hepsini-cevir`, {}, { params });
   }
 
   resetQueue(egitimId: string): Observable<any> {
@@ -219,6 +237,20 @@ export class ApiService {
     return this.http.post<any>(`${this.baseUrl}/series-requests/${id}/plans/${planNo}/approve`, { talimat: talimat || '' });
   }
 
+  splitSeriesPrompt(hamPrompt: string): Observable<{ odak: string; planlamaBrifi: string; ekTonTalimati: string }> {
+    return this.http.post<{ odak: string; planlamaBrifi: string; ekTonTalimati: string }>(
+      `${this.baseUrl}/series-requests/split-prompt`,
+      { hamPrompt }
+    );
+  }
+
+  suggestProductionDirective(id: string, planNo: number): Observable<{ onerilenUretimTalimati: string }> {
+    return this.http.post<{ onerilenUretimTalimati: string }>(
+      `${this.baseUrl}/series-requests/${id}/plans/${planNo}/suggest-directive`,
+      {}
+    );
+  }
+
   getEpisodeDetails(id: string, planNo: number, bolumNo: number): Observable<any> {
     return this.http.get<any>(`${this.baseUrl}/series-requests/${id}/plans/${planNo}/videos/${bolumNo}`);
   }
@@ -289,5 +321,47 @@ export class ApiService {
     if (params.kaynakId) q.set('kaynakId', params.kaynakId);
     q.set('kapsam', params.kapsam);
     return this.http.delete<any>(`${this.baseUrl}/qa/history?${q.toString()}`);
+  }
+
+  // --- Akademik Makale ve Web Kaynak Keşfi ---
+
+  searchAcademicPapers(params: {
+    q: string;
+    source?: string;
+    language?: string;
+    yearFrom?: number | null;
+    openAccessOnly?: boolean;
+    sort?: string;
+    maxResults?: number;
+  }): Observable<AcademicSearchResponse> {
+    let httpParams = new HttpParams()
+      .set('q', params.q)
+      .set('source', params.source || 'all')
+      .set('language', params.language || 'all')
+      .set('openAccessOnly', String(!!params.openAccessOnly))
+      .set('sort', params.sort || 'relevance')
+      .set('maxResults', String(params.maxResults ?? 15));
+
+    if (params.yearFrom != null && params.yearFrom > 0) {
+      httpParams = httpParams.set('yearFrom', String(params.yearFrom));
+    }
+
+    return this.http.get<AcademicSearchResponse>(`${this.baseUrl}/academic/search`, { params: httpParams });
+  }
+
+  importAcademicPapers(egitimId: string, payload: AcademicImportRequest): Observable<AcademicImportOutcome> {
+    return this.http.post<AcademicImportOutcome>(`${this.baseUrl}/academic/egitimler/${egitimId}/import-papers`, payload);
+  }
+
+  importWebArticles(egitimId: string, payload: WebArticleImportRequest): Observable<AcademicImportOutcome> {
+    return this.http.post<AcademicImportOutcome>(`${this.baseUrl}/academic/egitimler/${egitimId}/import-urls`, payload);
+  }
+
+  runAiSourceScout(payload: SourceScoutRequest): Observable<SourceScoutResponse> {
+    return this.http.post<SourceScoutResponse>(`${this.baseUrl}/academic/ai-scout`, payload);
+  }
+
+  importScoutSources(egitimId: string, payload: ScoutBulkImportRequest): Observable<ScoutBulkImportOutcome> {
+    return this.http.post<ScoutBulkImportOutcome>(`${this.baseUrl}/academic/egitimler/${egitimId}/import-scout`, payload);
   }
 }

@@ -164,3 +164,138 @@ export interface ImportRemoteVideosResponseDto {
   hatalar: string[];
   mesaj: string;
 }
+
+export interface AcademicSearchResult {
+  id: string;
+  source: 'openalex' | 'arxiv' | 'wikipedia' | string;
+  title: string;
+  authors: string[];
+  year?: number | null;
+  venue?: string | null;
+  citationCount?: number | null;
+  language: string;
+  abstract: string;
+  doi?: string | null;
+  landingPageUrl?: string | null;
+  pdfUrl?: string | null;
+  isOpenAccess: boolean;
+  hasFullTextPdf: boolean;
+}
+
+export interface AcademicSearchResponse {
+  query: string;
+  source: string;
+  totalCount: number;
+  items: AcademicSearchResult[];
+}
+
+export interface AcademicImportItem {
+  title: string;
+  authors?: string[];
+  year?: number | null;
+  venue?: string | null;
+  doi?: string | null;
+  pdfUrl?: string | null;
+  landingPageUrl?: string | null;
+  abstract?: string | null;
+  source: string;
+  language: string;
+}
+
+export interface AcademicImportRequest {
+  items: AcademicImportItem[];
+  kullanimTuru: number;
+  indekslemeTuru: number;
+}
+
+export interface WebArticleImportRequest {
+  urls: string[];
+  kullanimTuru: number;
+  indekslemeTuru: number;
+}
+
+export interface AcademicImportedEntry {
+  dokumanId: string;
+  title: string;
+  format: string;
+  method: string;
+  sourceUrl?: string | null;
+}
+
+export interface AcademicImportOutcome {
+  importedCount: number;
+  failedCount: number;
+  imported: AcademicImportedEntry[];
+  errors: string[];
+}
+
+export interface SourceScoutRequest {
+  topic: string;
+  focusNote?: string | null;
+  includeGeneralScientific: boolean;
+  includeIslamicThought: boolean;
+  includeArticles: boolean;
+  includeVideos: boolean;
+  includeTurkish: boolean;
+  includeForeign: boolean;
+  maxItemsPerBucket?: number;
+}
+
+export interface ScoutedSourceItem {
+  id: string;
+  format: 'article' | 'video' | string;
+  perspective: 'general_scientific' | 'islamic_thought' | string;
+  era: 'Klasik' | 'YakinDonem' | 'Guncel' | string;
+  language: string;
+  title: string;
+  authorsOrChannel: string;
+  yearOrDuration?: string | null;
+  year?: number | null;
+  durationSeconds?: number | null;
+  venueOrPlatform?: string | null;
+  citationOrViewCount?: number | null;
+  url?: string | null;
+  pdfUrl?: string | null;
+  videoId?: string | null;
+  doi?: string | null;
+  thumbnailUrl?: string | null;
+  sourceProvider: string;
+  hasFullTextPdf: boolean;
+  isImportable: boolean;
+  discoveryOrigin: 'tool_search' | 'ai_knowledge' | 'both_verified' | string;
+  curatorReason: string;
+  abstractOrSnippet: string;
+}
+
+export interface SourceScoutResponse {
+  topic: string;
+  researchSummary: string;
+  keyThinkers: string[];
+  usedLlmForPlanning: boolean;
+  usedLlmForIndependentScout: boolean;
+  usedLlmForCuration: boolean;
+  totalToolCandidatesScanned: number;
+  warnings: string[];
+  articlesGeneral: ScoutedSourceItem[];
+  articlesIslamic: ScoutedSourceItem[];
+  videosGeneral: ScoutedSourceItem[];
+  videosIslamic: ScoutedSourceItem[];
+}
+
+export interface ScoutBulkImportRequest {
+  articles: AcademicImportItem[];
+  webUrls: string[];
+  videos: RemoteImportItemRequestDto[];
+  videoAlimModu: number;
+  kullanimTuru: number;
+  indekslemeTuru: number;
+}
+
+export interface ScoutBulkImportOutcome {
+  importedArticlesCount: number;
+  importedVideosCount: number;
+  skippedDuplicateVideosCount: number;
+  failedCount: number;
+  importedTitles: string[];
+  errors: string[];
+}

@@ -462,6 +462,100 @@ public class VideoManager : IVideoService
         return queuedCount;
     }
 
+    public async Task<TranslateSingleResultDto> QueueTranslationAsync(Guid id, bool force = false)
+    {
+        if (_dbContext == null || _dbContext.Videolar == null)
+            throw new InvalidOperationException("Veritabanı bağlamı kullanılamıyor.");
+
+        var video = await _dbContext.Videolar
+            .Include(v => v.Transcript)
+            .Include(v => v.Summary)
+            .FirstOrDefaultAsync(v => v.Id == id);
+
+        if (video == null)
+            throw new NotFoundException("Video", id);
+
+        if (video.Transcript == null || string.IsNullOrWhiteSpace(video.Transcript.HamMetin))
+            throw new BusinessException("Video için çevrilecek transkript henüz hazır değil.");
+
+        var lang = Infrastructure.AI.GeminiSummarizer.DetectLanguageReliably(
+            video.Transcript.HamMetin,
+            null,
+            video.Summary?.OrijinalDil ?? video.Transcript.Dil);
+
+        if (lang.Equals("tr", StringComparison.OrdinalIgnoreCase))
+            return new TranslateSingleResultDto(false, "video", video.Id, "Bu video zaten Türkçe.");
+
+        if (!force && !string.IsNullOrWhiteSpace(video.Summary?.CevrilmisOzetMetni))
+            return new TranslateSingleResultDto(false, "video", video.Id, "Bu videonun Türkçe çevirisi zaten hazır.");
+
+        if (_stateTracker != null)
+        {
+            await _stateTracker.RecordProgressAsync(new PipelineProgressEvent
+            {
+                VideoId = video.Id,
+                EgitimId = video.EgitimId,
+                Asama = "Ceviri",
+                Durum = "Bekliyor",
+                Mesaj = "Transkript Türkçe çeviri sırasına alındı...",
+                Yuzde = 0
+            });
+        }
+
+        await _publishEndpoint.Publish(new TranslateSourceRequestedEvent
+        {
+            EgitimId = video.EgitimId,
+            KaynakId = video.Id,
+            KaynakTipi = "video",
+            ForceRetranslate = force
+        });
+
+        return new TranslateSingleResultDto(true, "video", video.Id, "Video transkripti Türkçe çeviri kuyruğuna alındı (orijinal RAG indeksi korunur).");
+    }
+
+    public async Task<int> QueueAllTranslationsByEgitimIdAsync(Guid egitimId, bool force = false)
+    {
+        if (_dbContext == null || _dbContext.Videolar == null)
+            return 0;
+
+        var videos = await _dbContext.Videolar
+            .AsNoTracking()
+            .Include(v => v.Transcript)
+            .Include(v => v.Summary)
+            .Where(v => v.EgitimId == egitimId && v.IslemDurumu == VideoIslemDurumu.Tamamlandi)
+            .ToListAsync();
+
+        int queued = 0;
+        foreach (var video in videos)
+        {
+            if (video.Transcript == null || string.IsNullOrWhiteSpace(video.Transcript.HamMetin))
+                continue;
+
+            var lang = Infrastructure.AI.GeminiSummarizer.DetectLanguageReliably(
+                video.Transcript.HamMetin,
+                null,
+                video.Summary?.OrijinalDil ?? video.Transcript.Dil);
+
+            if (lang.Equals("tr", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (!force && !string.IsNullOrWhiteSpace(video.Summary?.CevrilmisOzetMetni))
+                continue;
+
+            await _publishEndpoint.Publish(new TranslateSourceRequestedEvent
+            {
+                EgitimId = egitimId,
+                KaynakId = video.Id,
+                KaynakTipi = "video",
+                ForceRetranslate = force
+            });
+            queued++;
+        }
+
+        _logger.LogInformation("Eğitim {EgitimId} için {Count} yabancı video çeviri kuyruğuna alındı.", egitimId, queued);
+        return queued;
+    }
+
     public async Task UpdateKullanimTuruAsync(Guid id, KaynakKullanimTuru kullanimTuru)
     {
         var video = await _videoRepository.GetByIdAsync(id);
@@ -521,7 +615,7 @@ public class VideoManager : IVideoService
             LlmModel = video.Summary?.LlmModel,
             OlusturmaTarihi = video.OlusturmaTarihi,
             HamMetin = video.Transcript?.HamMetin ?? string.Empty,
-            DamitilmisOzetMetni = video.Summary?.OzetMetni,
+            DamitilmisOzetMetni = string.IsNullOrWhiteSpace(video.Summary?.OzetMetni) ? null : video.Summary.OzetMetni,
             CevrilmisOzetMetni = video.Summary?.CevrilmisOzetMetni
         };
 

@@ -236,13 +236,66 @@
       </div>
 
       <!-- Onay Butonu -->
-      <div *ngIf="canApprove" class="bg-gradient-to-br from-indigo-950/70 via-slate-900 to-slate-900 border border-indigo-500/50 rounded-xl p-5 shadow-xl">
-        <h3 class="text-base font-semibold text-white mb-1.5 flex items-center gap-2">
-          <span>🎯</span> Her şey hazır mı?
-        </h3>
-        <p class="text-xs text-slate-400 mb-3">Planı onayladığınızda 1. bölümün üretimi derhal başlar. Videoların nasıl yazılmasını istediğinizi ve özel direktiflerinizi aşağıya ekleyebilirsiniz.</p>
+      <div *ngIf="canApprove" class="bg-gradient-to-br from-indigo-950/70 via-slate-900 to-slate-900 border border-indigo-500/50 rounded-xl p-5 shadow-xl space-y-3.5">
+        <div>
+          <h3 class="text-base font-semibold text-white mb-1 flex items-center gap-2">
+            <span>🎯</span> Her şey hazır mı?
+          </h3>
+          <p class="text-xs text-slate-400">Planı onayladığınızda 1. bölümün üretimi başlar ve serideki tüm bölümler sırayla üretilir. Aşağıdaki AI önerisini kabul edip düzenleyebilir veya sıfırdan kendi üretim direktifinizi yazabilirsiniz.</p>
+        </div>
+
+        <!-- AI Önerilen Video Dökümanı Üretim Promptu -->
+        <div *ngIf="onerilenUretimTalimati && !suggestionDismissed" class="p-3.5 rounded-xl bg-purple-950/40 border border-purple-500/40 space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-bold text-purple-200 flex items-center gap-1.5">
+              <span>✨</span> AI Önerilen Video Dökümanı Üretim Promptu
+            </span>
+            <button
+              type="button"
+              (click)="dismissSuggestedDirective()"
+              title="Öneriyi gizle"
+              class="text-[11px] text-slate-400 hover:text-white px-1.5 py-0.5 rounded hover:bg-slate-800 cursor-pointer"
+            >
+              ✕ Gizle
+            </button>
+          </div>
+          <div class="max-h-48 overflow-y-auto pr-1 text-xs text-purple-100/90 whitespace-pre-wrap leading-relaxed bg-slate-950/60 rounded-lg p-2.5 border border-purple-500/20">
+            {{ onerilenUretimTalimati }}
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              (click)="acceptSuggestedDirective()"
+              class="flex-1 py-1.5 px-3 rounded-lg bg-emerald-600/85 hover:bg-emerald-500 text-white text-xs font-semibold transition-all cursor-pointer flex items-center justify-center gap-1"
+            >
+              <span>✓ Öneriyi Kabul Et (Kutuya Aktar)</span>
+            </button>
+            <button
+              type="button"
+              (click)="regenerateSuggestedDirective()"
+              [disabled]="isSuggestingDirective"
+              class="py-1.5 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-purple-200 border border-purple-500/30 text-xs font-medium transition-all cursor-pointer"
+            >
+              {{ isSuggestingDirective ? 'Üretiliyor...' : '🔄 Yeniden Öner' }}
+            </button>
+          </div>
+          <p *ngIf="directiveCopiedToast" class="text-[11px] text-emerald-300 font-medium">
+            ✓ Öneri aşağıdaki kutuya aktarıldı; istediğiniz gibi düzenleyip onaylayabilirsiniz.
+          </p>
+        </div>
+
+        <div *ngIf="!onerilenUretimTalimati || suggestionDismissed" class="flex justify-end">
+          <button
+            type="button"
+            (click)="regenerateSuggestedDirective()"
+            [disabled]="isSuggestingDirective"
+            class="px-3 py-1.5 rounded-lg bg-purple-500/15 hover:bg-purple-500/25 disabled:opacity-50 text-purple-200 border border-purple-500/35 text-xs font-semibold transition-all cursor-pointer"
+          >
+            {{ isSuggestingDirective ? 'AI Öneri Hazırlıyor...' : (onerilenUretimTalimati ? '✨ AI Prompt Önerisini Göster' : "✨ AI'dan Üretim Promptu Önerisi İste") }}
+          </button>
+        </div>
         
-        <div class="mb-4">
+        <div>
           <label class="block text-xs font-semibold text-indigo-300 mb-1.5 flex items-center gap-1.5">
             <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
@@ -251,11 +304,11 @@
           </label>
           <textarea 
             [(ngModel)]="onayTalimati" 
-            rows="3" 
-            placeholder="Örn: Sunucu dili samimi ve dinamik olsun, düşünürlerin görüşleri neden-sonuçlarıyla açıklansın, B-roll ve alt yazı grafiklerine ağırlık verilsin..." 
+            rows="5" 
+            placeholder="Öneriyi kabul edebilir veya serideki tüm bölümlerin nasıl yazılacağını kendi sözlerinizle buraya yazabilirsiniz..." 
             class="w-full px-3 py-2 bg-slate-900/90 border border-indigo-500/30 rounded-lg text-white text-xs placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none">
           </textarea>
-          <p class="text-[10px] text-slate-400 mt-1">Bu direktif serideki tüm bölümlerin prompter metinleri ve kurgu planları oluşturulurken yapay zekaya aktarılır.</p>
+          <p class="text-[10px] text-slate-400 mt-1">Bu direktif serideki tüm bölümlerin araştırma özetleri, prompter metinleri ve kurgu planları oluşturulurken yapay zekaya aktarılır.</p>
         </div>
 
         <button (click)="approvePlan()" [disabled]="isApproving" class="w-full py-3 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold rounded-lg shadow-lg shadow-indigo-500/30 transition-all flex items-center justify-center gap-2 text-sm cursor-pointer">

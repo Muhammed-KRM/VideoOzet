@@ -14,6 +14,7 @@ public class DokumanListDto
     public KaynakKullanimTuru KullanimTuru { get; set; } = KaynakKullanimTuru.DogrudanReferans;
     public IndekslemeTuru IndekslemeTuru { get; set; } = IndekslemeTuru.HamKaynak;
     public string OrijinalDil { get; set; } = "tr";
+    public bool CeviriHazirMi { get; set; }
     public DateTime OlusturmaTarihi { get; set; }
 
     public string? SonAsama { get; set; }

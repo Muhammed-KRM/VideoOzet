@@ -104,7 +104,7 @@ public class QualityCheckConsumer : IConsumer<ContentGeneratedEvent>
             // 2. VeriScore İki Katmanlı Toplu Kalite Kontrol (QC)
             _logger.LogInformation("ContentRequest {RequestId} için VeriScore Kalite Kontrol (QC) başlatılıyor...", request.Id);
 
-            var authorThesisContext = BuildAuthorThesisContext(request.Konu, request.EkTonTalimati);
+            var authorThesisContext = BuildAuthorThesisContext(request.Konu, request.EkTonTalimati, request.PlanlamaBrifi);
 
             QcResult qcResult;
             if (_qcService != null)
@@ -423,14 +423,19 @@ public class QualityCheckConsumer : IConsumer<ContentGeneratedEvent>
         }
     }
 
-    private static string BuildAuthorThesisContext(string? konu, string? ekTonTalimati)
+    private static string BuildAuthorThesisContext(string? konu, string? ekTonTalimati, string? planlamaBrifi = null)
     {
-        if (string.IsNullOrWhiteSpace(konu) && string.IsNullOrWhiteSpace(ekTonTalimati))
+        if (string.IsNullOrWhiteSpace(konu) && string.IsNullOrWhiteSpace(ekTonTalimati) && string.IsNullOrWhiteSpace(planlamaBrifi))
             return string.Empty;
 
-        return string.IsNullOrWhiteSpace(ekTonTalimati)
-            ? (konu ?? string.Empty).Trim()
-            : $"{(konu ?? string.Empty).Trim()}\nEk Ton ve Perspektif Direktifi: {ekTonTalimati.Trim()}";
+        var sb = new StringBuilder();
+        if (!string.IsNullOrWhiteSpace(konu))
+            sb.AppendLine(konu.Trim());
+        if (!string.IsNullOrWhiteSpace(planlamaBrifi))
+            sb.AppendLine($"Araştırma ve Planlama Brifi: {planlamaBrifi.Trim()}");
+        if (!string.IsNullOrWhiteSpace(ekTonTalimati))
+            sb.AppendLine($"Ek Ton ve Perspektif Direktifi: {ekTonTalimati.Trim()}");
+        return sb.ToString().Trim();
     }
 
     private static string ExtractUnsupportedFactualDescriptions(string? reportJson)

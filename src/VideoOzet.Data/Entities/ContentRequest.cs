@@ -16,6 +16,7 @@ public class ContentRequest
     
     public IcerikModu Mod { get; set; }
     public string EkTonTalimati { get; set; } = string.Empty;
+    public string PlanlamaBrifi { get; set; } = string.Empty;
 
     public Egitim Egitim { get; set; } = null!;
     public GeneratedContent? GeneratedContent { get; set; }

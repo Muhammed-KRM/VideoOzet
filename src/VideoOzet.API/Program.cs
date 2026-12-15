@@ -327,6 +327,9 @@ public partial class Program
             using var idxCmd = conn.CreateCommand();
             idxCmd.CommandText = "CREATE INDEX IF NOT EXISTS idx_videolar_egitim_diskaynak ON videolar (egitim_id, dis_kaynak_id);";
             idxCmd.ExecuteNonQuery();
+
+            EnsureSqliteColumnIfTableExists(conn, "content_requests", "PlanlamaBrifi", "ALTER TABLE content_requests ADD COLUMN PlanlamaBrifi TEXT NOT NULL DEFAULT '';");
+            EnsureSqliteColumnIfTableExists(conn, "SeriPlanlari", "OnerilenUretimTalimati", "ALTER TABLE SeriPlanlari ADD COLUMN OnerilenUretimTalimati TEXT NOT NULL DEFAULT '';");
         }
         finally
         {
@@ -334,6 +337,31 @@ public partial class Program
             {
                 conn.Close();
             }
+        }
+    }
+
+    private static void EnsureSqliteColumnIfTableExists(System.Data.Common.DbConnection conn, string tableName, string columnName, string alterSql)
+    {
+        var cols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = $"PRAGMA table_info({tableName});";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var nameIdx = reader.GetOrdinal("name");
+                if (!reader.IsDBNull(nameIdx))
+                {
+                    cols.Add(reader.GetString(nameIdx));
+                }
+            }
+        }
+
+        if (cols.Count > 0 && !cols.Contains(columnName))
+        {
+            using var alterCmd = conn.CreateCommand();
+            alterCmd.CommandText = alterSql;
+            alterCmd.ExecuteNonQuery();
         }
     }
 }

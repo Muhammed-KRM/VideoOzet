@@ -15,6 +15,8 @@ public interface IDokumanService
     Task RetryDokumanAsync(Guid dokumanId);
     Task ResetDokumanQueueForEgitimAsync(Guid egitimId);
     Task<int> ReindexAllByEgitimIdAsync(Guid egitimId);
+    Task<TranslateSingleResultDto> QueueTranslationAsync(Guid dokumanId, bool force = false);
+    Task<int> QueueAllTranslationsByEgitimIdAsync(Guid egitimId, bool force = false);
     Task UpdateKullanimTuruAsync(Guid dokumanId, KaynakKullanimTuru kullanimTuru);
     Task<KaynakIcerikDetayDto?> GetDokumanIcerikDetayAsync(Guid dokumanId);
 }

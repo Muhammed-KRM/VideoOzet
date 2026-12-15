@@ -31,6 +31,7 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
     private readonly ISynthesisProvider _synthesisProvider;
     private readonly ISourceTopicMapper _topicMapper;
     private readonly ISourceContextBuilder? _sourceContextBuilder;
+    private readonly IPlanningBriefAssistantService? _planningBriefAssistant;
     private readonly ILogService _logService;
     private readonly ILogger<SeriesPlanConsumer> _logger;
 
@@ -40,7 +41,8 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
         ISourceTopicMapper topicMapper,
         ILogService logService,
         ILogger<SeriesPlanConsumer> logger,
-        ISourceContextBuilder? sourceContextBuilder = null)
+        ISourceContextBuilder? sourceContextBuilder = null,
+        IPlanningBriefAssistantService? planningBriefAssistant = null)
     {
         _dbContext = dbContext;
         _synthesisProvider = synthesisProvider;
@@ -48,6 +50,7 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
         _logService = logService;
         _logger = logger;
         _sourceContextBuilder = sourceContextBuilder;
+        _planningBriefAssistant = planningBriefAssistant;
     }
 
     public async Task Consume(ConsumeContext<SeriesPlanRequestedEvent> context)
@@ -134,10 +137,11 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
 
             // Yapılandırılmış Kaynak Kartları (%100 kaynak görünürlüğü; boş dönerse BuildTopicDigestAsync fallback)
             var structuredCards = await _topicMapper.GetStructuredSourceCardsAsync(message.EgitimId, context.CancellationToken);
+            bool isLargeCourse = structuredCards != null && structuredCards.Count > 25;
             string structuredSourcesStr;
             if (structuredCards != null && structuredCards.Count > 0)
             {
-                structuredSourcesStr = JsonSerializer.Serialize(structuredCards, new JsonSerializerOptions { WriteIndented = false });
+                structuredSourcesStr = SerializeSourceCardsForPlannerPrompt(structuredCards);
             }
             else
             {
@@ -148,11 +152,30 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
             var userDraft = ParseUserDraftConstraints(rawConstraintsJson);
 
             var combinedSources = structuredSourcesStr;
-            if (_sourceContextBuilder != null)
+            if (_sourceContextBuilder != null && (!isLargeCourse || previousPopulatedPlan != null))
             {
-                var queries = new List<string> { request.Konu };
-                if (!string.IsNullOrWhiteSpace(request.EkTonTalimati))
-                    queries.Add(request.EkTonTalimati);
+                List<string> queries;
+                if (!string.IsNullOrWhiteSpace(request.PlanlamaBrifi))
+                {
+                    var courseLanguages = structuredCards?
+                        .Select(c => c.Dil)
+                        .Where(d => !string.IsNullOrWhiteSpace(d))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+
+                    queries = _planningBriefAssistant != null
+                        ? (await _planningBriefAssistant.ExtractRagSearchQueriesAsync(request.Konu, request.PlanlamaBrifi, courseLanguages, context.CancellationToken)).ToList()
+                        : PlanningBriefAssistantService.ExtractDeterministicQueries(request.Konu, request.PlanlamaBrifi).ToList();
+                }
+                else
+                {
+                    queries = new List<string>();
+                    if (!string.IsNullOrWhiteSpace(request.Konu))
+                        queries.Add(request.Konu);
+                    if (!string.IsNullOrWhiteSpace(request.EkTonTalimati))
+                        queries.Add(request.EkTonTalimati);
+                }
+
                 if (!string.IsNullOrWhiteSpace(userDraft?.RevizyonTalimati))
                     queries.Add(userDraft.RevizyonTalimati);
 
@@ -175,10 +198,14 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
                         unassignedSourceIds = newOnes;
                 }
 
+                int contextBudgetChars = (structuredCards != null && structuredCards.Count > 50 && unassignedSourceIds == null)
+                    ? 20000
+                    : 55000;
+
                 var sourceContext = await _sourceContextBuilder.BuildContextAsync(
                     message.EgitimId,
                     queries,
-                    maxChars: 55000,
+                    maxChars: contextBudgetChars,
                     preferredSourceIds: unassignedSourceIds,
                     targetChunksOverride: null,
                     ct: context.CancellationToken);
@@ -189,10 +216,11 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
                 }
             }
 
+            var beklenenKonularArr = SafeDeserializeArray(request.KonuAnalizi.BeklenenKonularJson);
             var konuAnaliziJson = new
             {
                 request.KonuAnalizi.AnaFikir,
-                BeklenenKonular = SafeDeserializeArray(request.KonuAnalizi.BeklenenKonularJson),
+                BeklenenKonular = beklenenKonularArr,
                 KonuHaritasi = SafeDeserializeDynamic(request.KonuAnalizi.KonuHaritasiJson),
                 KaynaktaOlmayanlar = SafeDeserializeArray(request.KonuAnalizi.KaynaktaOlmayanlarJson),
                 request.KonuAnalizi.OnerilenVideoSayisi,
@@ -200,6 +228,16 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
             };
 
             var kAnaliziStr = JsonSerializer.Serialize(konuAnaliziJson);
+            var kAnaliziCompactStr = JsonSerializer.Serialize(new
+            {
+                AnaFikir = request.KonuAnalizi.AnaFikir?.Length > 2000
+                    ? request.KonuAnalizi.AnaFikir[..2000] + "..."
+                    : request.KonuAnalizi.AnaFikir,
+                BeklenenKonular = beklenenKonularArr.Take(40).ToArray(),
+                KaynaktaOlmayanlar = SafeDeserializeArray(request.KonuAnalizi.KaynaktaOlmayanlarJson),
+                request.KonuAnalizi.OnerilenVideoSayisi,
+                request.KonuAnalizi.OneriSuresiDk
+            });
 
             // Koruyucu Yeni Versiyon Modunda kullanıcı bölüm sayısını boş bıraktıysa önceki planın bölüm sayısını koru!
             if (userDraft != null &&
@@ -244,7 +282,7 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
                 seriPlani.OneridenFarkli = true;
             }
 
-            var topicAndThesis = BuildTopicAndThesisHeader(request.Konu, request.EkTonTalimati, seriPlani.OnayTalimati);
+            var topicAndThesis = BuildTopicAndThesisHeader(request.Konu, request.PlanlamaBrifi, request.EkTonTalimati, seriPlani.OnayTalimati);
             var targetAudience = request.HedefKitle ?? "Genel";
 
             // 7-parametreli (+ ct) fark-bazlı çağrı; JSON kesintisi olursa 1 kez otomatik yeniden dener
@@ -260,16 +298,26 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
                         ? formattedConstraintsText
                         : formattedConstraintsText + "\n- KRİTİK FORMAT UYARISI: Önceki denemede JSON metni yarım kaldı veya string içinde kaçışsız satır sonu kullanıldı. Tüm string değerlerini tek satırda tut, tüm dizi ve nesne parantezlerini eksiksiz kapat ve her bölüm için SahneIskeleti ile AtananKaynakIdleri alanlarını tam doldur!";
 
-                    var planJsonStr = await CallGenerateSeriesPlanWithFallbackAsync(
-                        topicAndThesis,
-                        request.Konu,
-                        targetAudience,
-                        request.EkTonTalimati ?? string.Empty,
-                        kAnaliziStr,
-                        combinedSources,
-                        attemptConstraints,
-                        previousPlanJson,
-                        context.CancellationToken);
+                    var planJsonStr = isLargeCourse
+                        ? await GenerateLargeCourseMasterMapAsync(
+                            topicAndThesis,
+                            targetAudience,
+                            request.EkTonTalimati ?? string.Empty,
+                            kAnaliziCompactStr,
+                            structuredCards!,
+                            attemptConstraints,
+                            previousPlanJson,
+                            context.CancellationToken)
+                        : await CallGenerateSeriesPlanWithFallbackAsync(
+                            topicAndThesis,
+                            request.Konu,
+                            targetAudience,
+                            request.EkTonTalimati ?? string.Empty,
+                            kAnaliziStr,
+                            combinedSources,
+                            attemptConstraints,
+                            previousPlanJson,
+                            context.CancellationToken);
 
                     planData = LlmJson.Deserialize<JsonElement>(planJsonStr);
                     if (planData.ValueKind != JsonValueKind.Object)
@@ -281,7 +329,7 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
                         ? ud
                         : ReadInt(planData, "VarsayilanVideoSuresiDk", 10);
 
-                    episodes = ParseEpisodesFromPlanElement(planData, tempDefaultDur);
+                    episodes = ParseEpisodesFromPlanElement(planData, tempDefaultDur, structuredCards);
                     if (episodes.Count == 0)
                     {
                         throw new InvalidOperationException("Yapay zeka seri haritasında hiç bölüm döndürmedi.");
@@ -369,6 +417,18 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
                 throw new InvalidOperationException("Yapay zeka seri haritasında hiç bölüm döndürmedi.");
             }
 
+            if (isLargeCourse && structuredCards != null && structuredCards.Count > 0)
+            {
+                AssignRemainingCardsToBestEpisodes(episodes, structuredCards, seriPlani.DisaridaBirakilanlarJson);
+                await EnrichEpisodeScenesInBatchesAsync(
+                    episodes,
+                    structuredCards,
+                    topicAndThesis,
+                    request.EkTonTalimati ?? string.Empty,
+                    targetAudience,
+                    context);
+            }
+
             // Koruyucu modda: kullanıcı özel süre girmediyse LLM'in eski 22 dk değerine dönmesini deterministik olarak engelle
             if (userDraft?.MevcutMetinleriKoru == true &&
                 previousSavedDurations.Count > 0 &&
@@ -428,6 +488,44 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
                 ep.SahneIskeleti,
                 ep.AtananKaynakIdleri
             }));
+
+            var episodeSummaries = episodes.Select((ep, i) => new SuggestedDirectiveEpisodeSummaryDto
+            {
+                BolumNo = i + 1,
+                CalismaBasligi = ep.CalismaBasligi,
+                HedefSureDk = ep.HedefSureDk,
+                AnaFikir = ep.AnaFikir,
+                Konular = ep.Konular
+            }).ToList();
+
+            if (_planningBriefAssistant != null)
+            {
+                try
+                {
+                    seriPlani.OnerilenUretimTalimati = await _planningBriefAssistant.SuggestEpisodeProductionDirectiveAsync(
+                        request.Konu,
+                        request.PlanlamaBrifi,
+                        request.EkTonTalimati,
+                        targetAudience,
+                        episodeSummaries,
+                        context.CancellationToken);
+                }
+                catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception sugEx)
+                {
+                    _logger.LogWarning(sugEx, "Plan için önerilen üretim talimatı üretilemedi, deterministik öneri yazılıyor.");
+                    seriPlani.OnerilenUretimTalimati = PlanningBriefAssistantService.BuildDeterministicProductionDirective(
+                        request.Konu, request.PlanlamaBrifi, request.EkTonTalimati, targetAudience, episodeSummaries);
+                }
+            }
+            else
+            {
+                seriPlani.OnerilenUretimTalimati = PlanningBriefAssistantService.BuildDeterministicProductionDirective(
+                    request.Konu, request.PlanlamaBrifi, request.EkTonTalimati, targetAudience, episodeSummaries);
+            }
 
             await _dbContext.SaveChangesAsync(context.CancellationToken);
 
@@ -538,7 +636,7 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
         bool hasGenericTitles = episodes.Any(e => IsGenericEpisodeTitle(e.CalismaBasligi));
 
         // 1. Bölüm sayısı ihlali veya jenerik "Bölüm X / Video X" başlığı varsa 1 adet LLM düzeltme çağrısı yap
-        if (countMismatch || hasGenericTitles)
+        if ((countMismatch || hasGenericTitles) && !(structuredCards != null && structuredCards.Count > 25))
         {
             var violationNotes = new StringBuilder();
             violationNotes.AppendLine("⚠️ ÖNCEKİ ÇIKTIDA KISIT İHLALİ TESPİT EDİLDİ — DERHAL DÜZELT:");
@@ -1057,10 +1155,15 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
         return sb.ToString().Trim();
     }
 
-    private static string BuildTopicAndThesisHeader(string? konu, string? ekTon, string? onayTalimati)
+    private static string BuildTopicAndThesisHeader(string? konu, string? planlamaBrifi, string? ekTon, string? onayTalimati)
     {
         var sb = new StringBuilder();
         sb.AppendLine(string.IsNullOrWhiteSpace(konu) ? "Genel Seri Konusu" : konu.Trim());
+        if (!string.IsNullOrWhiteSpace(planlamaBrifi))
+        {
+            sb.AppendLine($"[KULLANICI ARAŞTIRMA VE PLANLAMA BRİFİ]:\n{planlamaBrifi.Trim()}");
+            sb.AppendLine("(NOT: Yukarıdaki brifteki eksen, ağırlık, karşılaştırma ve içerik kurallarına %100 uy; çıktı formatı her zaman sistem JSON şemasıdır.)");
+        }
         if (!string.IsNullOrWhiteSpace(ekTon))
             sb.AppendLine($"[EK TON VE YAZAR PERSPEKTİFİ]: {ekTon.Trim()}");
         if (!string.IsNullOrWhiteSpace(onayTalimati))
@@ -1068,7 +1171,10 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
         return sb.ToString().Trim();
     }
 
-    private static List<ParsedEpisodeDraft> ParseEpisodesFromPlanElement(JsonElement planData, int fallbackDurationDk)
+    private static List<ParsedEpisodeDraft> ParseEpisodesFromPlanElement(
+        JsonElement planData,
+        int fallbackDurationDk,
+        IReadOnlyList<CourseSourceCardDto>? indexedCards = null)
     {
         var list = new List<ParsedEpisodeDraft>();
         if (!planData.TryGetProperty("SeriHaritasi", out var harita) || harita.ValueKind != JsonValueKind.Array)
@@ -1140,6 +1246,35 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
                     var s = kid.ValueKind == JsonValueKind.String ? kid.GetString() : kid.ToString();
                     if (Guid.TryParse(s, out var gid) && gid != Guid.Empty)
                         assignedIds.Add(gid);
+                }
+            }
+
+            if (indexedCards != null &&
+                indexedCards.Count > 0 &&
+                b.TryGetProperty("AtananKaynakNolari", out var bnos) &&
+                bnos.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var kno in bnos.EnumerateArray())
+                {
+                    int? idx1Based = null;
+                    if (kno.ValueKind == JsonValueKind.Number && kno.TryGetInt32(out int ni))
+                    {
+                        idx1Based = ni;
+                    }
+                    else
+                    {
+                        var rawNo = (kno.ValueKind == JsonValueKind.String ? kno.GetString() : kno.ToString()) ?? string.Empty;
+                        rawNo = rawNo.Trim().TrimStart('#');
+                        if (int.TryParse(rawNo, out int si))
+                            idx1Based = si;
+                    }
+
+                    if (idx1Based.HasValue && idx1Based.Value >= 1 && idx1Based.Value <= indexedCards.Count)
+                    {
+                        var gid = indexedCards[idx1Based.Value - 1].KaynakId;
+                        if (gid != Guid.Empty)
+                            assignedIds.Add(gid);
+                    }
                 }
             }
 
@@ -1222,5 +1357,335 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
     {
         if (!obj.TryGetProperty(name, out var v)) return string.Empty;
         return v.ValueKind == JsonValueKind.String ? v.GetString() ?? string.Empty : v.ToString();
+    }
+
+    private static string SerializeSourceCardsForPlannerPrompt(IReadOnlyList<CourseSourceCardDto> cards)
+    {
+        if (cards.Count <= 25)
+        {
+            return JsonSerializer.Serialize(cards, new JsonSerializerOptions { WriteIndented = false });
+        }
+
+        var compactCards = cards.Select(c => new
+        {
+            c.KaynakId,
+            c.KaynakTuru,
+            c.Baslik,
+            c.Dil,
+            c.KullanimTuru,
+            c.TahminiToplamSureDk,
+            Konular = (c.Konular ?? new List<string>())
+                .Where(k => !string.IsNullOrWhiteSpace(k))
+                .Take(8)
+                .Select(k => k.Length > 140 ? k[..140].TrimEnd() + "..." : k.Trim())
+                .ToList(),
+            OzetBilgi = (c.Konular?.Count ?? 0) >= 3
+                ? string.Empty
+                : (c.OzetBilgi.Length > 200 ? c.OzetBilgi[..200].TrimEnd() + "..." : c.OzetBilgi)
+        }).ToList();
+
+        return JsonSerializer.Serialize(compactCards, new JsonSerializerOptions { WriteIndented = false });
+    }
+
+    private async Task<string> GenerateLargeCourseMasterMapAsync(
+        string topicAndThesis,
+        string targetAudience,
+        string toneInstruction,
+        string kAnaliziCompactStr,
+        IReadOnlyList<CourseSourceCardDto> cards,
+        string formattedConstraintsText,
+        string previousPlanJson,
+        CancellationToken ct)
+    {
+        var numberedCatalog = FormatNumberedCompactCatalog(cards);
+        var effectiveTone = string.IsNullOrWhiteSpace(toneInstruction)
+            ? "Akademik derinliği koruyan, akıcı ve düşündürücü stüdyo anlatımı"
+            : toneInstruction.Trim();
+        var effectiveConstraints = string.IsNullOrWhiteSpace(formattedConstraintsText)
+            ? "Özel kısıt belirtilmedi; konu analizindeki önerilen bölüm sayısı ve süreleri veya brifteki mimariyi temel al."
+            : formattedConstraintsText;
+        var prevSection = string.IsNullOrWhiteSpace(previousPlanJson)
+            ? string.Empty
+            : $"\nÖNCEKİ PLAN TASLAĞI (Fark-bazlı güncelleme gerekirse referans al):\n{(previousPlanJson.Length > 8000 ? previousPlanJson[..8000] + "..." : previousPlanJson)}\n";
+
+        var prompt = $$"""
+            Sen Co-STORM mimarisiyle çalışan kıdemli bir Çoklu Video Serisi Mimarısın.
+            Bu büyük eğitimde toplam **{{cards.Count}} kaynak** var. Zaman aşımına düşmeden hızlı ve eksiksiz bir **Ana Bölüm Haritası (Aşama 1)** üreteceksin.
+
+            [YAZAR-TEZİ VE PLANLAMA BRİFİ]:
+            {{topicAndThesis}}
+
+            HEDEF KİTLE: {{targetAudience}}
+            EK TON VE ÜSLUP: {{effectiveTone}}
+
+            KONU ANALİZİ ÖZETİ:
+            {{kAnaliziCompactStr}}
+
+            KULLANICI KISITLARI:
+            {{effectiveConstraints}}
+            {{prevSection}}
+            NUMARALI EĞİTİM KAYNAK KATALOĞU (#1..#{{cards.Count}}):
+            {{numberedCatalog}}
+
+            ÇOK KRİTİK AŞAMA-1 KURALLARI:
+            1. Bu çağrıda **KESİNLİKLE `SahneIskeleti` YAZMA** — sahne kırılımları bir sonraki aşamada üretilecektir. Yalnızca bölüm kartlarını ve kaynak numaralarını üret.
+            2. JENERİK BAŞLIK YASAK: `"CalismaBasligi"` alanına `"Bölüm 1"`, `"Video 1"` yazma; çarpıcı, içerik odaklı özgün başlık yaz.
+            3. KAYNAK NUMARALARI: GUID kopyalama! Her bölüme katalogdaki `#Numara` etiketlerinden (`1..{{cards.Count}}`) uygun olan tüm tamsayıları `"AtananKaynakNolari": [1, 4, 15, ...]` dizisi olarak ata; 151 kaynağın tamamı seri boyunca mantıklı biçimde dağılsın.
+            4. Tüm string değerlerini kısa, yoğun, tek satırda ve geçerli JSON biçiminde tut (kod bloğu ```json ekleme).
+
+            SADECE geçerli bir saf JSON objesi döndür:
+            {
+              "VideoSayisi": 12,
+              "VarsayilanVideoSuresiDk": 25,
+              "OneridenFarkli": false,
+              "DisaridaBirakilanlar": [],
+              "SeriHaritasi": [
+                {
+                  "BolumNo": 1,
+                  "CalismaBasligi": "Özgün Çarpıcı Bölüm Başlığı",
+                  "Kanca": "İlk 30 saniyede izleyiciyi yakalayan çarpıcı soru veya vaka",
+                  "HedefSureDk": 25,
+                  "AnaFikir": "2-3 cümlelik bölüm tezi, tartışılan düşünürler ve karşılaştırma ekseni.",
+                  "Konular": ["Alt konu / düşünür 1", "Alt konu / düşünür 2", "Alt konu 3", "Alt konu 4"],
+                  "AtananKaynakNolari": [1, 2, 5, 12]
+                }
+              ]
+            }
+            """;
+
+        return await _synthesisProvider.AskStudioQuestionAsync(prompt, ct);
+    }
+
+    private static string FormatNumberedCompactCatalog(IReadOnlyList<CourseSourceCardDto> cards)
+    {
+        var sb = new StringBuilder();
+        for (int i = 0; i < cards.Count; i++)
+        {
+            var c = cards[i];
+            var topics = (c.Konular ?? new List<string>())
+                .Where(k => !string.IsNullOrWhiteSpace(k))
+                .Take(4)
+                .Select(k => k.Length > 100 ? k[..100].TrimEnd() + "..." : k.Trim())
+                .ToList();
+            var topicStr = topics.Count > 0 ? string.Join("; ", topics) : (c.OzetBilgi.Length > 120 ? c.OzetBilgi[..120] + "..." : c.OzetBilgi);
+            sb.AppendLine($"#{i + 1} | {c.KaynakTuru} | {c.Dil} | {c.KullanimTuru} | ~{c.TahminiToplamSureDk}dk | \"{c.Baslik}\" | Konular: {topicStr}");
+        }
+        return sb.ToString().Trim();
+    }
+
+    private static void AssignRemainingCardsToBestEpisodes(
+        List<ParsedEpisodeDraft> episodes,
+        IReadOnlyList<CourseSourceCardDto> cards,
+        string? disaridaBirakilanlarJson)
+    {
+        if (episodes.Count == 0 || cards.Count == 0)
+            return;
+
+        var excludedTitles = SafeDeserializeArray(disaridaBirakilanlarJson);
+        var assignedSet = episodes.SelectMany(e => e.AtananKaynakIdleri).ToHashSet();
+
+        var epKeywords = episodes.Select(ep =>
+        {
+            var epText = $"{ep.CalismaBasligi} {ep.AnaFikir} {string.Join(" ", ep.Konular)}".ToLowerInvariant();
+            return Regex.Split(epText, @"\W+")
+                .Where(w => w.Length >= 4)
+                .ToHashSet(StringComparer.Ordinal);
+        }).ToList();
+
+        int fallbackIdx = 0;
+        foreach (var card in cards)
+        {
+            if (assignedSet.Contains(card.KaynakId))
+                continue;
+
+            bool isExplicitlyExcluded = !string.IsNullOrWhiteSpace(card.Baslik) &&
+                excludedTitles.Any(ex => ex.Contains(card.Baslik, StringComparison.OrdinalIgnoreCase) ||
+                                         card.Baslik.Contains(ex, StringComparison.OrdinalIgnoreCase));
+            if (isExplicitlyExcluded)
+                continue;
+
+            var cardText = $"{card.Baslik} {string.Join(" ", card.Konular ?? new List<string>())} {card.OzetBilgi}".ToLowerInvariant();
+            int bestEp = -1;
+            int bestScore = 0;
+            for (int i = 0; i < episodes.Count; i++)
+            {
+                int score = epKeywords[i].Count(w => cardText.Contains(w, StringComparison.Ordinal));
+                if (score > bestScore || (score == bestScore && bestEp >= 0 && episodes[i].AtananKaynakIdleri.Count < episodes[bestEp].AtananKaynakIdleri.Count))
+                {
+                    bestScore = score;
+                    bestEp = i;
+                }
+            }
+
+            if (bestEp < 0)
+            {
+                bestEp = fallbackIdx % episodes.Count;
+                fallbackIdx++;
+            }
+
+            episodes[bestEp].AtananKaynakIdleri.Add(card.KaynakId);
+            assignedSet.Add(card.KaynakId);
+        }
+    }
+
+    private async Task EnrichEpisodeScenesInBatchesAsync(
+        List<ParsedEpisodeDraft> episodes,
+        IReadOnlyList<CourseSourceCardDto> cards,
+        string topicAndThesis,
+        string toneInstruction,
+        string targetAudience,
+        ConsumeContext<SeriesPlanRequestedEvent> context)
+    {
+        if (episodes.Count == 0)
+            return;
+
+        var ct = context.CancellationToken;
+        var egitimId = context.Message.EgitimId;
+        var cardsById = cards.ToDictionary(c => c.KaynakId);
+        const int batchSize = 4;
+
+        for (int start = 0; start < episodes.Count; start += batchSize)
+        {
+            ct.ThrowIfCancellationRequested();
+            var count = Math.Min(batchSize, episodes.Count - start);
+            var batch = episodes.GetRange(start, count);
+            int startNo = start + 1;
+            int endNo = start + count;
+
+            try
+            {
+                await context.Publish(new PipelineProgressEvent
+                {
+                    VideoId = Guid.Empty,
+                    EgitimId = egitimId,
+                    Asama = "SeriPlani",
+                    Durum = "Isleniyor",
+                    Mesaj = $"Bölüm {startNo}–{endNo} / {episodes.Count} sahne kırılımları oluşturuluyor..."
+                }, ct);
+            }
+            catch { }
+
+            try
+            {
+                var batchPayload = batch.Select((ep, idx) =>
+                {
+                    int epNo = start + idx + 1;
+                    var sourceTitles = ep.AtananKaynakIdleri
+                        .Select(id => cardsById.TryGetValue(id, out var card) ? card.Baslik : null)
+                        .Where(t => !string.IsNullOrWhiteSpace(t))
+                        .Take(10)
+                        .ToList();
+
+                    return new
+                    {
+                        BolumNo = epNo,
+                        ep.CalismaBasligi,
+                        ep.HedefSureDk,
+                        ep.AnaFikir,
+                        ep.Konular,
+                        AtananKaynakBasliklari = sourceTitles
+                    };
+                }).ToList();
+
+                var compactBrief = topicAndThesis.Length > 2500 ? topicAndThesis[..2500] + "..." : topicAndThesis;
+                var prompt = $$"""
+                    Sen VideoOzet Çoklu Video Serisi Sahne Planlayıcısısın.
+                    Aşağıdaki **{{batchPayload.Count}} bölüm ({{startNo}}..{{endNo}} / Toplam {{episodes.Count}})** için her bölümün `HedefSureDk` süresine eşit **4 ila 7 sahnelik `SahneIskeleti`** oluşturacaksın.
+
+                    SERİ ÇERÇEVESİ & TON: {{compactBrief}}
+                    HEDEF KİTLE: {{targetAudience}} | TON: {{(string.IsNullOrWhiteSpace(toneInstruction) ? "Entelektüel belgesel/video-essay" : toneInstruction)}}
+
+                    BÖLÜMLER:
+                    {{JsonSerializer.Serialize(batchPayload, new JsonSerializerOptions { WriteIndented = false })}}
+
+                    KURALLAR:
+                    - Her sahnede `SahneNo`, çarpıcı `Baslik`, tamsayı `TahminiSureDk` (bölüm sahnelerinin toplamı `HedefSureDk` olmalı), `AciklamaVeArgumanlar` ve verilen kaynak başlıklarından seçilmiş `AtananKaynakKodlari` bulunmalıdır.
+                    - Tüm string değerleri tek satırda yaz.
+
+                    SADECE geçerli saf JSON döndür:
+                    {
+                      "Bolumler": [
+                        {
+                          "BolumNo": {{startNo}},
+                          "SahneIskeleti": [
+                            {
+                              "SahneNo": 1,
+                              "Baslik": "Sahne Başlığı",
+                              "TahminiSureDk": 5,
+                              "AciklamaVeArgumanlar": "Bu sahnede işlenecek argüman, düşünür ve karşılaştırma vurgusu.",
+                              "AtananKaynakKodlari": ["Kaynak Başlığı"]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                    """;
+
+                var rawJson = await _synthesisProvider.AskStudioQuestionAsync(prompt, ct);
+                var doc = LlmJson.Deserialize<JsonElement>(rawJson);
+                if (doc.ValueKind == JsonValueKind.Object &&
+                    doc.TryGetProperty("Bolumler", out var bolumlerArr) &&
+                    bolumlerArr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var bElem in bolumlerArr.EnumerateArray())
+                    {
+                        if (bElem.ValueKind != JsonValueKind.Object) continue;
+                        int bolumNo = ReadInt(bElem, "BolumNo", -1);
+                        int localIdx = bolumNo - startNo;
+                        if (localIdx < 0 || localIdx >= batch.Count) continue;
+
+                        if (bElem.TryGetProperty("SahneIskeleti", out var scenesArr) && scenesArr.ValueKind == JsonValueKind.Array)
+                        {
+                            var parsedScenes = new List<SeriesSceneOutlineItemDto>();
+                            int sNo = 1;
+                            foreach (var sc in scenesArr.EnumerateArray())
+                            {
+                                if (sc.ValueKind != JsonValueKind.Object) continue;
+                                var kodlar = new List<string>();
+                                if (sc.TryGetProperty("AtananKaynakKodlari", out var ak) && ak.ValueKind == JsonValueKind.Array)
+                                {
+                                    foreach (var k in ak.EnumerateArray())
+                                    {
+                                        var ks = k.ValueKind == JsonValueKind.String ? k.GetString() : k.ToString();
+                                        if (!string.IsNullOrWhiteSpace(ks)) kodlar.Add(ks.Trim());
+                                    }
+                                }
+
+                                parsedScenes.Add(new SeriesSceneOutlineItemDto
+                                {
+                                    SahneNo = ReadInt(sc, "SahneNo", sNo),
+                                    Baslik = ReadString(sc, "Baslik"),
+                                    TahminiSureDk = Math.Max(1, ReadInt(sc, "TahminiSureDk", 4)),
+                                    AciklamaVeArgumanlar = ReadString(sc, "AciklamaVeArgumanlar"),
+                                    AtananKaynakKodlari = kodlar
+                                });
+                                sNo++;
+                            }
+
+                            if (parsedScenes.Count > 0)
+                            {
+                                batch[localIdx].SahneIskeleti = parsedScenes;
+                                NormalizeEpisodeSceneOutline(batch[localIdx]);
+                            }
+                        }
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception batchEx)
+            {
+                _logger.LogWarning(batchEx, "Bölüm {Start}..{End} sahne zenginleştirme partisi başarısız oldu; deterministik sahne iskeleti kullanılıyor.", startNo, endNo);
+            }
+
+            foreach (var ep in batch)
+            {
+                NormalizeEpisodeSceneOutline(ep);
+            }
+
+            _logger.LogInformation("Eğitim {EgitimId}: Bölüm {Start}–{End} sahne iskeletleri hazır.", egitimId, startNo, endNo);
+        }
     }
 }

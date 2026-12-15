@@ -16,6 +16,7 @@ public class ContentRequestConfiguration : IEntityTypeConfiguration<ContentReque
         builder.Property(cr => cr.Konu).HasColumnName("konu").HasColumnType("text").IsRequired();
         builder.Property(cr => cr.HedefUzunluk).HasColumnName("hedef_uzunluk").HasMaxLength(50);
         builder.Property(cr => cr.HedefKitle).HasColumnName("hedef_kitle").HasMaxLength(50);
+        builder.Property(cr => cr.PlanlamaBrifi).HasColumnName("PlanlamaBrifi").HasColumnType("text").HasDefaultValue(string.Empty).IsRequired();
         builder.Property(cr => cr.Durum).HasColumnName("durum").HasDefaultValue(VideoOzet.Data.Enums.ContentRequestDurumu.Bekliyor).IsRequired();
         builder.Property(cr => cr.OlusturmaTarihi).HasColumnName("olusturma_tarihi").HasDefaultValueSql("now()").HasColumnType("timestamptz").IsRequired();
         builder.Property(cr => cr.TamamlanmaTarihi).HasColumnName("tamamlanma_tarihi").HasColumnType("timestamptz");

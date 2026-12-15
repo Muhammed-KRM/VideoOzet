@@ -1,0 +1,254 @@
+<div class="space-y-4">
+  <!-- Alt Mod Seçimi -->
+  <div class="flex flex-wrap items-center gap-2 p-1 rounded-xl bg-slate-900/90 border border-slate-700/70 w-fit">
+    <button
+      type="button"
+      (click)="subMode = 'search'"
+      [class]="subMode === 'search' ? 'bg-emerald-600 text-white font-semibold shadow-sm' : 'text-slate-400 hover:text-white'"
+      class="px-3 py-1.5 rounded-lg text-xs transition-colors cursor-pointer"
+    >
+      🔍 Akademik Makale Ara
+    </button>
+    <button
+      type="button"
+      (click)="subMode = 'url'"
+      [class]="subMode === 'url' ? 'bg-teal-600 text-white font-semibold shadow-sm' : 'text-slate-400 hover:text-white'"
+      class="px-3 py-1.5 rounded-lg text-xs transition-colors cursor-pointer"
+    >
+      🔗 Makale / DOI / PDF Linki Yapıştır
+    </button>
+  </div>
+
+  <!-- MOD 1: Akademik Arama (OpenAlex, DergiPark, arXiv, Vikipedi) -->
+  <div *ngIf="subMode === 'search'" class="space-y-4">
+    <div class="p-4 rounded-xl bg-slate-900/80 border border-slate-700/70 space-y-3">
+      <div class="flex flex-col sm:flex-row gap-2">
+        <input
+          type="text"
+          [(ngModel)]="searchQuery"
+          (keydown.enter)="search()"
+          placeholder="Konu, düşünür, makale adı veya anahtar kelime (ör. özgür irade, Spinoza determinizm)..."
+          class="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+        />
+        <button
+          type="button"
+          (click)="search()"
+          [disabled]="isSearching || !searchQuery.trim()"
+          class="px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-semibold transition-colors cursor-pointer shrink-0 flex items-center justify-center gap-2"
+        >
+          <span *ngIf="isSearching" class="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin"></span>
+          <span>{{ isSearching ? 'Aranıyor...' : 'Ara' }}</span>
+        </button>
+      </div>
+
+      <!-- Filtreler -->
+      <div class="flex flex-wrap items-center gap-2.5 text-xs">
+        <select
+          [(ngModel)]="sourceFilter"
+          class="bg-slate-950 border border-slate-700 text-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-emerald-500"
+        >
+          <option value="all">🌐 OpenAlex (250M+ &amp; DergiPark)</option>
+          <option value="arxiv">📐 arXiv (Bilim &amp; Yapay Zeka)</option>
+          <option value="wikipedia">📖 Vikipedi (Ansiklopedi)</option>
+        </select>
+
+        <select
+          [(ngModel)]="languageFilter"
+          class="bg-slate-950 border border-slate-700 text-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-emerald-500"
+        >
+          <option value="all">Dil: Tümü</option>
+          <option value="tr">Dil: Türkçe</option>
+          <option value="en">Dil: İngilizce</option>
+        </select>
+
+        <select
+          [(ngModel)]="sortFilter"
+          class="bg-slate-950 border border-slate-700 text-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-emerald-500"
+        >
+          <option value="relevance">Sırala: En Alakalı</option>
+          <option value="citations">Sırala: En Çok Atıf Alan</option>
+          <option value="newest">Sırala: En Yeni</option>
+        </select>
+
+        <input
+          type="number"
+          [(ngModel)]="yearFrom"
+          placeholder="Yıl (ör. 2018)"
+          min="1900"
+          max="2030"
+          class="w-28 bg-slate-950 border border-slate-700 text-slate-200 rounded-lg px-2.5 py-1.5 placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+        />
+
+        <label class="flex items-center gap-1.5 text-slate-300 cursor-pointer select-none px-2 py-1 rounded-lg bg-slate-950 border border-slate-800">
+          <input type="checkbox" [(ngModel)]="openAccessOnly" class="rounded text-emerald-500 bg-slate-900 border-slate-700" />
+          <span>Sadece Açık Erişim</span>
+        </label>
+      </div>
+    </div>
+
+    <!-- Hata / Geri Bildirim -->
+    <div *ngIf="searchError" class="p-3 rounded-lg bg-rose-950/50 border border-rose-500/40 text-xs text-rose-300">
+      ❌ {{ searchError }}
+    </div>
+
+    <!-- Sonuç Listesi -->
+    <div *ngIf="hasSearched && !isSearching && results.length === 0 && !searchError" class="p-6 text-center rounded-xl bg-slate-900/50 border border-slate-800 text-xs text-slate-400">
+      Aramanızla eşleşen akademik makale veya kaynak bulunamadı.
+    </div>
+
+    <div *ngIf="results.length > 0" class="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
+      <div class="flex items-center justify-between text-xs text-slate-400 px-1">
+        <span>Toplam ~{{ totalCount | number }} kayıttan ilk {{ results.length }} sonuç gösteriliyor</span>
+        <button *ngIf="selectedCount > 0" type="button" (click)="clearSelection()" class="text-slate-300 hover:text-white underline cursor-pointer">
+          Seçimi Temizle ({{ selectedCount }})
+        </button>
+      </div>
+
+      <div
+        *ngFor="let item of results"
+        class="p-3.5 rounded-xl border transition-all"
+        [ngClass]="isSelected(item) ? 'bg-emerald-950/25 border-emerald-500/60' : 'bg-slate-900/80 border-slate-700/70 hover:border-slate-600'"
+      >
+        <div class="flex items-start gap-3">
+          <input
+            type="checkbox"
+            [checked]="isSelected(item)"
+            (change)="toggleSelection(item)"
+            class="mt-1 h-4 w-4 rounded border-slate-600 bg-slate-950 text-emerald-500 cursor-pointer shrink-0"
+          />
+
+          <div class="flex-1 min-w-0 space-y-1.5">
+            <div class="flex items-start justify-between gap-2">
+              <h4 class="text-sm font-semibold text-white leading-snug">{{ item.title }}</h4>
+              <button
+                type="button"
+                (click)="importSingle(item)"
+                [disabled]="isImporting"
+                class="px-3 py-1 rounded-lg bg-emerald-600/90 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-medium shrink-0 cursor-pointer"
+              >
+                {{ importingSingleId === item.id ? 'Ekleniyor...' : '+ Ekle' }}
+              </button>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-300">
+              <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                {{ formatSourceBadge(item.source) }}
+              </span>
+              <span *ngIf="item.year" class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
+                {{ item.year }}
+              </span>
+              <span *ngIf="item.language" class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 uppercase">
+                {{ item.language }}
+              </span>
+              <span *ngIf="item.citationCount != null" class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                ★ {{ item.citationCount }} atıf
+              </span>
+              <span *ngIf="item.hasFullTextPdf" class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                📄 Açık PDF
+              </span>
+              <span *ngIf="!item.hasFullTextPdf && item.isOpenAccess" class="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                🌐 Açık Web / Metin
+              </span>
+              <span *ngIf="item.venue" class="text-slate-400 truncate max-w-xs">
+                · {{ item.venue }}
+              </span>
+            </div>
+
+            <p *ngIf="item.authors?.length" class="text-[11px] text-slate-400 truncate">
+              ✍️ {{ item.authors.join(', ') }}
+            </p>
+
+            <div *ngIf="item.abstract" class="text-xs text-slate-300/90 leading-relaxed">
+              <p [class]="isAbstractExpanded(item) ? '' : 'line-clamp-2'">{{ item.abstract }}</p>
+              <button
+                *ngIf="item.abstract.length > 160"
+                type="button"
+                (click)="toggleAbstract(item)"
+                class="text-[11px] text-emerald-400 hover:underline mt-0.5 cursor-pointer"
+              >
+                {{ isAbstractExpanded(item) ? 'Özeti Daralt' : 'Özeti Genişlet' }}
+              </button>
+            </div>
+
+            <div class="flex items-center gap-3 pt-0.5 text-[11px]">
+              <a *ngIf="item.landingPageUrl" [href]="item.landingPageUrl" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline">
+                Sayfayı Aç ↗
+              </a>
+              <a *ngIf="item.pdfUrl" [href]="item.pdfUrl" target="_blank" rel="noopener noreferrer" class="text-emerald-400 hover:underline">
+                PDF Bağlantısı ↗
+              </a>
+              <span *ngIf="item.doi" class="text-slate-500 font-mono">DOI: {{ item.doi }}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Alt Toplu Ekleme Çubuğu -->
+    <div *ngIf="selectedCount > 0" class="p-3 rounded-xl bg-emerald-950/40 border border-emerald-500/40 flex flex-wrap items-center justify-between gap-3">
+      <div class="text-xs text-emerald-200">
+        <strong>{{ selectedCount }}</strong> makale/kaynak seçildi ({{ indekslemeTuru === 0 ? 'Ham Kaynak' : 'Özet Kaynak' }})
+      </div>
+      <button
+        type="button"
+        (click)="importSelected()"
+        [disabled]="isImporting"
+        class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer shadow"
+      >
+        {{ isImporting && !importingSingleId ? 'İndiriliyor ve Ekleniyor...' : 'Seçilenleri Eğitime Ekle (' + selectedCount + ')' }}
+      </button>
+    </div>
+  </div>
+
+  <!-- MOD 2: Makale / DOI / PDF Linki Yapıştır -->
+  <div *ngIf="subMode === 'url'" class="p-4 rounded-xl bg-slate-900/80 border border-slate-700/70 space-y-3">
+    <div class="text-xs text-slate-300 space-y-1">
+      <p class="font-medium text-white">Doğrudan Makale Linki, DOI veya Açık PDF URL'si Ekleyin</p>
+      <p class="text-slate-400">
+        DergiPark makale linki, Stanford Encyclopedia (plato.stanford.edu), TDV İslam Ansiklopedisi, Vikipedi, arXiv, DOI (<code class="text-teal-300">10.1038/...</code>) veya doğrudan <code class="text-teal-300">.pdf</code> linklerini her satıra bir adet gelecek şekilde yapıştırın.
+      </p>
+    </div>
+
+    <textarea
+      [(ngModel)]="urlsText"
+      rows="4"
+      placeholder="https://dergipark.org.tr/tr/pub/...&#10;https://plato.stanford.edu/entries/freewill/&#10;10.1007/s11098-021-01655-z"
+      class="w-full bg-slate-950 border border-slate-700 rounded-lg p-3 text-xs text-white font-mono placeholder-slate-600 focus:outline-none focus:border-teal-500"
+    ></textarea>
+
+    <div class="flex items-center justify-end">
+      <button
+        type="button"
+        (click)="importFromUrls()"
+        [disabled]="isImporting || !urlsText.trim()"
+        class="px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer flex items-center gap-2"
+      >
+        <span *ngIf="isImporting" class="w-3.5 h-3.5 border-2 border-white/40 border-t-white rounded-full animate-spin"></span>
+        <span>{{ isImporting ? 'Çekiliyor ve Ekleniyor...' : 'Bağlantıları Eğitime Aktar' }}</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- Aktarım Sonucu Özeti -->
+  <div *ngIf="importError" class="p-3 rounded-lg bg-rose-950/50 border border-rose-500/40 text-xs text-rose-300">
+    ❌ {{ importError }}
+  </div>
+
+  <div *ngIf="importOutcome" class="p-3.5 rounded-xl border text-xs space-y-2"
+       [ngClass]="importOutcome.importedCount > 0 ? 'bg-emerald-950/35 border-emerald-500/40 text-emerald-200' : 'bg-amber-950/35 border-amber-500/40 text-amber-200'">
+    <div class="font-semibold">
+      ✅ {{ importOutcome.importedCount }} kaynak eğitime eklendi
+      <span *ngIf="importOutcome.failedCount > 0" class="text-rose-300 ml-2">({{ importOutcome.failedCount }} başarısız)</span>
+    </div>
+    <ul *ngIf="importOutcome.imported.length > 0" class="space-y-1 text-[11px]">
+      <li *ngFor="let inc of importOutcome.imported" class="flex items-center gap-2">
+        <span class="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono text-[10px]">{{ inc.format }}</span>
+        <span class="truncate">{{ inc.title }}</span>
+        <span class="text-slate-400">({{ inc.method }})</span>
+      </li>
+    </ul>
+    <ul *ngIf="importOutcome.errors.length > 0" class="space-y-1 text-[11px] text-rose-300">
+      <li *ngFor="let err of importOutcome.errors">⚠️ {{ err }}</li>
+    </ul>
+  </div>
+</div>

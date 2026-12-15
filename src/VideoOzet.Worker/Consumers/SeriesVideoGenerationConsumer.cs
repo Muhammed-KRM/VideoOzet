@@ -283,6 +283,7 @@ public class SeriesVideoGenerationConsumer : IConsumer<SeriesVideoGenerationComm
                 BolumKonulariJson = string.IsNullOrWhiteSpace(bolum.KonularJson) ? "[]" : bolum.KonularJson,
                 SahneIskeletiJson = string.IsNullOrWhiteSpace(bolum.SahneIskeletiJson) ? "[]" : bolum.SahneIskeletiJson,
                 YazarTeziVeGenelOdak = request.Konu ?? string.Empty,
+                PlanlamaBrifi = request.PlanlamaBrifi ?? string.Empty,
                 SeriKonusu = request.Konu ?? string.Empty,
                 EkTonTalimati = request.EkTonTalimati ?? string.Empty,
                 OnayTalimati = onayVePlanDirektifi,

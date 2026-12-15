@@ -66,6 +66,7 @@ var host = Host.CreateDefaultBuilder(args)
             mt.AddConsumer<QualityCheckConsumer>();
             mt.AddConsumer<ExtractDokumanTextConsumer>(typeof(ExtractDokumanTextConsumerDefinition));
             mt.AddConsumer<IndexDokumanConsumer>(typeof(IndexDokumanConsumerDefinition));
+            mt.AddConsumer<TranslateSourceConsumer>(typeof(TranslateSourceConsumerDefinition));
             
             // Phase 3 Consumers
             mt.AddConsumer<TopicAnalysisConsumer>();

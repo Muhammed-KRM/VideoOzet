@@ -35,6 +35,7 @@ public partial class ContextualTextChunker : IContextualTextChunker
 
         var targetWords = Math.Clamp(options.TargetWords, 120, 1200);
         var overlapWords = Math.Clamp(options.OverlapWords, 0, targetWords / 2);
+        var maxChunkChars = Math.Clamp(targetWords * 8, 2400, 4200);
 
         var units = ExtractDocumentUnits(hamMetin);
         if (units.Count == 0)
@@ -47,7 +48,7 @@ public partial class ContextualTextChunker : IContextualTextChunker
         foreach (var group in GroupByReferenceFlag(units))
         {
             var isRef = group[0].IsReference;
-            var sentences = ExpandToSentences(group, targetWords);
+            var sentences = ExpandToSentences(group, targetWords, maxChunkChars);
             if (sentences.Count == 0) continue;
 
             int i = 0;
@@ -62,7 +63,7 @@ public partial class ContextualTextChunker : IContextualTextChunker
                 {
                     var s = sentences[i];
                     var w = CountWords(s.Text);
-                    if (currentWords > 0 && currentWords + w > targetWords)
+                    if (currentWords > 0 && (currentWords + w > targetWords || sb.Length + s.Text.Length + 1 > maxChunkChars))
                         break;
 
                     if (sb.Length > 0) sb.Append(' ');
@@ -377,7 +378,7 @@ public partial class ContextualTextChunker : IContextualTextChunker
         return groups;
     }
 
-    private static List<(string Text, string? BolumBasligi)> ExpandToSentences(List<TextUnit> units, int targetWords)
+    private static List<(string Text, string? BolumBasligi)> ExpandToSentences(List<TextUnit> units, int targetWords, int maxChunkChars)
     {
         var result = new List<(string Text, string? BolumBasligi)>();
         int maxSentenceWords = Math.Max(80, (int)(targetWords * 1.25));
@@ -392,7 +393,17 @@ public partial class ContextualTextChunker : IContextualTextChunker
 
                 if (CountWords(s) <= maxSentenceWords)
                 {
-                    result.Add((s, u.BolumBasligi));
+                    if (s.Length <= maxChunkChars)
+                    {
+                        result.Add((s, u.BolumBasligi));
+                    }
+                    else
+                    {
+                        foreach (var piece in SplitByCharLimit(s, maxChunkChars))
+                        {
+                            result.Add((piece, u.BolumBasligi));
+                        }
+                    }
                 }
                 else
                 {
@@ -401,14 +412,70 @@ public partial class ContextualTextChunker : IContextualTextChunker
                     for (int k = 0; k < words.Length; k += maxSentenceWords)
                     {
                         var slice = string.Join(' ', words.Skip(k).Take(maxSentenceWords));
-                        if (!string.IsNullOrWhiteSpace(slice))
+                        if (string.IsNullOrWhiteSpace(slice)) continue;
+
+                        if (slice.Length <= maxChunkChars)
+                        {
                             result.Add((slice, u.BolumBasligi));
+                        }
+                        else
+                        {
+                            foreach (var piece in SplitByCharLimit(slice, maxChunkChars))
+                            {
+                                result.Add((piece, u.BolumBasligi));
+                            }
+                        }
                     }
                 }
             }
         }
 
         return result;
+    }
+
+    private static IEnumerable<string> SplitByCharLimit(string text, int maxChars)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            yield break;
+
+        int safeMax = Math.Max(200, maxChars);
+        int pos = 0;
+        while (pos < text.Length)
+        {
+            int remaining = text.Length - pos;
+            if (remaining <= safeMax)
+            {
+                var tail = text.Substring(pos).Trim();
+                if (!string.IsNullOrWhiteSpace(tail))
+                    yield return tail;
+                break;
+            }
+
+            int end = pos + safeMax;
+            int searchStart = pos + (int)(safeMax * 0.8);
+            int splitAt = -1;
+
+            for (int j = end - 1; j >= searchStart; j--)
+            {
+                char ch = text[j];
+                if (ch is '。' or '！' or '？' or '.' or '!' or '?' or ';' or ',' or ' ')
+                {
+                    splitAt = j + 1;
+                    break;
+                }
+            }
+
+            if (splitAt <= pos)
+                splitAt = end;
+
+            var slice = text.Substring(pos, splitAt - pos).Trim();
+            if (!string.IsNullOrWhiteSpace(slice))
+                yield return slice;
+
+            pos = Math.Max(pos + 1, splitAt);
+            while (pos < text.Length && char.IsWhiteSpace(text[pos]))
+                pos++;
+        }
     }
 
     private static string BuildHeader(ContextualChunkOptions options, string sectionOrTime, string turLabel)

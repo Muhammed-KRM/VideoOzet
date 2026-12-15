@@ -110,6 +110,7 @@ public class DokumanService : IDokumanService
                 OrijinalDil = d.DokumanMetin != null && !string.IsNullOrWhiteSpace(d.DokumanMetin.OrijinalDil)
                     ? d.DokumanMetin.OrijinalDil
                     : "tr",
+                CeviriHazirMi = d.DokumanMetin != null && !string.IsNullOrWhiteSpace(d.DokumanMetin.CevrilmisOzetMetni),
                 OlusturmaTarihi = d.OlusturmaTarihi
             };
 
@@ -296,6 +297,92 @@ public class DokumanService : IDokumanService
 
         _logger.LogInformation("Eğitim {EgitimId} için {Count} doküman ham metinle yeniden indekslenmek üzere sıraya alındı.", egitimId, toQueue.Count);
         return toQueue.Count;
+    }
+
+    public async Task<TranslateSingleResultDto> QueueTranslationAsync(Guid dokumanId, bool force = false)
+    {
+        var dokuman = await _context.Dokumanlar
+            .Include(d => d.DokumanMetin)
+            .FirstOrDefaultAsync(d => d.Id == dokumanId);
+
+        if (dokuman == null)
+            throw new NotFoundException("Dokuman", dokumanId);
+
+        if (dokuman.DokumanMetin == null || string.IsNullOrWhiteSpace(dokuman.DokumanMetin.HamMetin))
+            throw new BusinessException("Doküman için çevrilecek ham metin henüz hazır değil.");
+
+        var lang = Infrastructure.AI.GeminiSummarizer.DetectLanguageReliably(
+            dokuman.DokumanMetin.HamMetin,
+            null,
+            dokuman.DokumanMetin.OrijinalDil);
+
+        if (lang.Equals("tr", StringComparison.OrdinalIgnoreCase))
+            return new TranslateSingleResultDto(false, "dokuman", dokuman.Id, "Bu doküman zaten Türkçe.");
+
+        if (!force && !string.IsNullOrWhiteSpace(dokuman.DokumanMetin.CevrilmisOzetMetni))
+            return new TranslateSingleResultDto(false, "dokuman", dokuman.Id, "Bu dokümanın Türkçe çevirisi zaten hazır.");
+
+        if (_stateTracker != null)
+        {
+            await _stateTracker.RecordProgressAsync(new PipelineProgressEvent
+            {
+                VideoId = dokuman.Id,
+                EgitimId = dokuman.EgitimId,
+                Asama = "Ceviri",
+                Durum = "Bekliyor",
+                Mesaj = "Ham metin Türkçe çeviri sırasına alındı...",
+                Yuzde = 0
+            });
+        }
+
+        await _publishEndpoint.Publish(new TranslateSourceRequestedEvent
+        {
+            EgitimId = dokuman.EgitimId,
+            KaynakId = dokuman.Id,
+            KaynakTipi = "dokuman",
+            ForceRetranslate = force
+        });
+
+        return new TranslateSingleResultDto(true, "dokuman", dokuman.Id, "Doküman ham metni Türkçe çeviri kuyruğuna alındı (orijinal RAG indeksi korunur).");
+    }
+
+    public async Task<int> QueueAllTranslationsByEgitimIdAsync(Guid egitimId, bool force = false)
+    {
+        var docs = await _context.Dokumanlar
+            .AsNoTracking()
+            .Include(d => d.DokumanMetin)
+            .Where(d => d.EgitimId == egitimId && d.IslemDurumu == VideoIslemDurumu.Tamamlandi)
+            .ToListAsync();
+
+        int queued = 0;
+        foreach (var d in docs)
+        {
+            if (d.DokumanMetin == null || string.IsNullOrWhiteSpace(d.DokumanMetin.HamMetin))
+                continue;
+
+            var lang = Infrastructure.AI.GeminiSummarizer.DetectLanguageReliably(
+                d.DokumanMetin.HamMetin,
+                null,
+                d.DokumanMetin.OrijinalDil);
+
+            if (lang.Equals("tr", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (!force && !string.IsNullOrWhiteSpace(d.DokumanMetin.CevrilmisOzetMetni))
+                continue;
+
+            await _publishEndpoint.Publish(new TranslateSourceRequestedEvent
+            {
+                EgitimId = egitimId,
+                KaynakId = d.Id,
+                KaynakTipi = "dokuman",
+                ForceRetranslate = force
+            });
+            queued++;
+        }
+
+        _logger.LogInformation("Eğitim {EgitimId} için {Count} yabancı doküman çeviri kuyruğuna alındı.", egitimId, queued);
+        return queued;
     }
 
     public async Task UpdateKullanimTuruAsync(Guid dokumanId, KaynakKullanimTuru kullanimTuru)

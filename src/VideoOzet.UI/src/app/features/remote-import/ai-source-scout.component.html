@@ -1,0 +1,552 @@
+<div class="space-y-4">
+  <!-- Giriş ve Filtre Kartı -->
+  <div class="bg-slate-900/90 border border-violet-500/30 rounded-xl p-4 space-y-3 shadow-lg shadow-violet-950/20">
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+      <div>
+        <h4 class="text-sm font-semibold text-white flex items-center gap-2">
+          <span>✨ Çift Kanallı AI Kaynak Araştırması &amp; Kürasyon</span>
+        </h4>
+        <p class="text-[11px] text-slate-400 mt-0.5">
+          Yapay zekâ hem araçlarımızı (OpenAlex/DergiPark, arXiv, Wikipedia, YouTube) tarar hem bağımsız literatür bilgisini çıkarır; ardından üçüncü bir küratör yapay zekâ Genel/Bilimsel ve İslâm Düşüncesi eksenlerinde derler.
+        </p>
+      </div>
+    </div>
+
+    <!-- Konu ve Odak Notu -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
+      <div class="md:col-span-2">
+        <label class="block text-[11px] text-slate-400 mb-1">Araştırılacak Ana Konu</label>
+        <input
+          type="text"
+          [(ngModel)]="topic"
+          (keydown.enter)="runScout()"
+          placeholder="Örn: Vicdan, Özgür İrade, Nedensellik, Adalet, Tabiatta Düzen..."
+          class="w-full px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-violet-500"
+        />
+      </div>
+      <div>
+        <label class="block text-[11px] text-slate-400 mb-1">Odak / İsteğe Bağlı Not</label>
+        <input
+          type="text"
+          [(ngModel)]="focusNote"
+          (keydown.enter)="runScout()"
+          placeholder="Örn: Nörobilim + Gazzâlî & Said Nursî vurgusu"
+          class="w-full px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-violet-500"
+        />
+      </div>
+    </div>
+
+    <!-- Kapsam Seçenekleri + Araştır Butonu -->
+    <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+      <div class="flex flex-wrap items-center gap-1.5 text-xs">
+        <button
+          type="button"
+          (click)="includeGeneralScientific = !includeGeneralScientific"
+          [class]="includeGeneralScientific ? 'bg-sky-600/25 text-sky-200 border-sky-500/60' : 'bg-slate-800/60 text-slate-400 border-slate-700'"
+          class="px-2.5 py-1 rounded-full border transition-colors cursor-pointer"
+        >
+          🔬 Genel ve Bilimsel
+        </button>
+        <button
+          type="button"
+          (click)="includeIslamicThought = !includeIslamicThought"
+          [class]="includeIslamicThought ? 'bg-amber-600/25 text-amber-200 border-amber-500/60' : 'bg-slate-800/60 text-slate-400 border-slate-700'"
+          class="px-2.5 py-1 rounded-full border transition-colors cursor-pointer"
+        >
+          🕌 İslâm Düşüncesi
+        </button>
+        <button
+          type="button"
+          (click)="includeArticles = !includeArticles"
+          [class]="includeArticles ? 'bg-emerald-600/25 text-emerald-200 border-emerald-500/60' : 'bg-slate-800/60 text-slate-400 border-slate-700'"
+          class="px-2.5 py-1 rounded-full border transition-colors cursor-pointer"
+        >
+          📚 Makale / PDF / Ansiklopedi
+        </button>
+        <button
+          type="button"
+          (click)="includeVideos = !includeVideos"
+          [class]="includeVideos ? 'bg-rose-600/25 text-rose-200 border-rose-500/60' : 'bg-slate-800/60 text-slate-400 border-slate-700'"
+          class="px-2.5 py-1 rounded-full border transition-colors cursor-pointer"
+        >
+          ▶️ Videolar
+        </button>
+        <button
+          type="button"
+          (click)="includeTurkish = !includeTurkish"
+          [class]="includeTurkish ? 'bg-slate-700 text-white border-slate-500' : 'bg-slate-800/60 text-slate-400 border-slate-700'"
+          class="px-2.5 py-1 rounded-full border transition-colors cursor-pointer"
+        >
+          🇹🇷 Türkçe
+        </button>
+        <button
+          type="button"
+          (click)="includeForeign = !includeForeign"
+          [class]="includeForeign ? 'bg-slate-700 text-white border-slate-500' : 'bg-slate-800/60 text-slate-400 border-slate-700'"
+          class="px-2.5 py-1 rounded-full border transition-colors cursor-pointer"
+        >
+          🌍 Yabancı (EN)
+        </button>
+
+        <select
+          [(ngModel)]="maxItemsPerBucket"
+          title="Her kategoriden getirilecek hedef kaynak sayısı"
+          class="bg-slate-950 border border-slate-700 text-slate-200 rounded-full px-2.5 py-1 text-xs focus:outline-none focus:border-violet-500 cursor-pointer"
+        >
+          <option [ngValue]="12">12 / bölüm (~48 kaynak)</option>
+          <option [ngValue]="16">16 / bölüm (~64 kaynak)</option>
+          <option [ngValue]="20">20 / bölüm (~80 kaynak)</option>
+          <option [ngValue]="24">24 / bölüm (~96 kaynak)</option>
+        </select>
+      </div>
+
+      <button
+        type="button"
+        (click)="runScout()"
+        [disabled]="isScouting || !topic.trim()"
+        class="px-5 py-2.5 rounded-lg bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 disabled:opacity-50 text-white text-xs sm:text-sm font-semibold shadow-lg shadow-violet-600/30 transition-all cursor-pointer flex items-center gap-2"
+      >
+        <span *ngIf="isScouting" class="inline-block w-3.5 h-3.5 border-2 border-white/40 border-t-white rounded-full animate-spin"></span>
+        <span>{{ isScouting ? 'Araştırılıyor...' : '✨ Yapay Zekâ ile Kaynak Araştır' }}</span>
+      </button>
+    </div>
+
+    <!-- Yüklenme Göstergesi -->
+    <div *ngIf="isScouting" class="p-3 rounded-lg bg-violet-950/40 border border-violet-700/50 text-xs text-violet-200 space-y-1">
+      <p class="font-medium">Çift kanallı araştırma yürütülüyor (yaklaşık 10-25 sn sürebilir)...</p>
+      <p class="text-[11px] text-violet-300/80">
+        1) Sorgular üretilip OpenAlex/DergiPark, arXiv, Wikipedia ve YouTube taranıyor · 2) Bağımsız AI klasik &amp; güncel düşünür haritasını çıkarıyor · 3) Küratör AI önerileri derliyor.
+      </p>
+    </div>
+
+    <!-- Hata -->
+    <div *ngIf="scoutError" class="p-3 rounded-lg bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200">
+      ❌ {{ scoutError }}
+    </div>
+  </div>
+
+  <!-- Sonuç Alanı -->
+  <div *ngIf="scoutResult" class="space-y-4">
+    <!-- Uyarılar -->
+    <div *ngIf="scoutResult.warnings.length > 0" class="p-3 rounded-xl bg-amber-950/40 border border-amber-700/50 text-xs text-amber-200 space-y-1">
+      <div *ngFor="let w of scoutResult.warnings">⚠️ {{ w }}</div>
+    </div>
+
+    <!-- Küratör Özeti & Öne Çıkan Düşünürler -->
+    <div class="bg-slate-900/90 border border-slate-700/80 rounded-xl p-4 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h5 class="text-sm font-semibold text-white">🧭 Küratör Değerlendirmesi: "{{ scoutResult.topic }}"</h5>
+        <div class="flex flex-wrap items-center gap-1.5 text-[10px]">
+          <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+            Taranan Gerçek Aday: {{ scoutResult.totalToolCandidatesScanned }}
+          </span>
+          <span
+            [class]="scoutResult.usedLlmForIndependentScout ? 'bg-violet-950/70 text-violet-300 border-violet-700/60' : 'bg-slate-800 text-slate-400 border-slate-700'"
+            class="px-2 py-0.5 rounded border"
+          >
+            {{ scoutResult.usedLlmForIndependentScout ? '🧠 Bağımsız AI Aktif' : '🔍 Araç Odaklı' }}
+          </span>
+          <span
+            [class]="scoutResult.usedLlmForCuration ? 'bg-emerald-950/70 text-emerald-300 border-emerald-700/60' : 'bg-slate-800 text-slate-400 border-slate-700'"
+            class="px-2 py-0.5 rounded border"
+          >
+            {{ scoutResult.usedLlmForCuration ? '✨ Küratör AI Seçkisi' : '⚖️ Puan Sıralaması' }}
+          </span>
+        </div>
+      </div>
+
+      <p class="text-xs text-slate-200 leading-relaxed">{{ scoutResult.researchSummary }}</p>
+
+      <div *ngIf="scoutResult.keyThinkers.length > 0" class="flex flex-wrap items-center gap-1.5 pt-1">
+        <span class="text-[11px] text-slate-400 mr-1">Öne Çıkan İsimler:</span>
+        <span
+          *ngFor="let thinker of scoutResult.keyThinkers"
+          class="px-2 py-0.5 rounded-full text-[11px] bg-indigo-950/70 text-indigo-200 border border-indigo-700/50"
+        >
+          {{ thinker }}
+        </span>
+      </div>
+    </div>
+
+    <!-- Üst Kontrol Çubuğu: Tümünü Seç + Kategori Görünüm Filtresi + Video Alım Modu -->
+    <div class="bg-slate-900/95 border border-slate-700/80 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          (click)="toggleSelectAllGlobal()"
+          [disabled]="allImportableItems.length === 0"
+          [class]="isAllSelected ? 'bg-violet-600 text-white border-violet-500' : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-600'"
+          class="px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer disabled:opacity-40"
+        >
+          {{ isAllSelected ? '☑️ Tümünü Kaldır' : '☑️ Tümünü Seç (' + allImportableItems.length + ')' }}
+        </button>
+
+        <div class="flex items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800 text-[11px]">
+          <button
+            type="button"
+            (click)="categoryViewFilter = 'all'"
+            [class]="categoryViewFilter === 'all' ? 'bg-slate-700 text-white font-semibold' : 'text-slate-400 hover:text-white'"
+            class="px-2.5 py-1 rounded cursor-pointer"
+          >
+            Tümü ({{ totalArticleCount + totalVideoCount }})
+          </button>
+          <button
+            type="button"
+            (click)="categoryViewFilter = 'articles'"
+            [class]="categoryViewFilter === 'articles' ? 'bg-emerald-700 text-white font-semibold' : 'text-slate-400 hover:text-white'"
+            class="px-2.5 py-1 rounded cursor-pointer"
+          >
+            📚 Makaleler ({{ totalArticleCount }})
+          </button>
+          <button
+            type="button"
+            (click)="categoryViewFilter = 'videos'"
+            [class]="categoryViewFilter === 'videos' ? 'bg-rose-700 text-white font-semibold' : 'text-slate-400 hover:text-white'"
+            class="px-2.5 py-1 rounded cursor-pointer"
+          >
+            ▶️ Videolar ({{ totalVideoCount }})
+          </button>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2 text-xs">
+        <span class="text-slate-400 text-[11px]">Video Alım Modu:</span>
+        <select
+          [(ngModel)]="videoAlimModu"
+          class="bg-slate-950 border border-slate-700 text-slate-200 rounded-lg px-2.5 py-1 text-xs focus:outline-none focus:border-violet-500"
+        >
+          <option [ngValue]="0">⚡ Akıllı Transkript Öncelikli</option>
+          <option [ngValue]="1">🎙️ Doğrudan Sesten Çıkar</option>
+        </select>
+      </div>
+    </div>
+
+    <!-- İçe Aktarma Sonuç Bildirimi -->
+    <div *ngIf="importOutcome" class="p-3 rounded-xl bg-emerald-950/50 border border-emerald-700/60 text-xs text-emerald-200 space-y-1">
+      <div class="font-semibold">
+        ✅ Eğitime Ekleme Tamamlandı:
+        {{ importOutcome.importedArticlesCount }} makale/doküman,
+        {{ importOutcome.importedVideosCount }} video eklendi
+        <span *ngIf="importOutcome.skippedDuplicateVideosCount > 0">
+          ({{ importOutcome.skippedDuplicateVideosCount }} video zaten eğitimde mevcuttu)
+        </span>.
+      </div>
+      <div *ngIf="importOutcome.errors.length > 0" class="text-amber-300 text-[11px]">
+        ⚠️ {{ importOutcome.errors.join(' | ') }}
+      </div>
+    </div>
+
+    <div *ngIf="importError" class="p-3 rounded-xl bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200">
+      ❌ {{ importError }}
+    </div>
+
+    <!-- KATEGORİ 1: MAKALELER & WEB KAYNAKLARI -->
+    <div *ngIf="(categoryViewFilter === 'all' || categoryViewFilter === 'articles') && totalArticleCount > 0" class="space-y-4">
+      <div class="flex items-center gap-2 border-b border-emerald-800/50 pb-1.5">
+        <span class="text-base">📚</span>
+        <h5 class="text-sm font-semibold text-emerald-300">Makaleler, Ansiklopediler ve PDF Kaynakları ({{ totalArticleCount }})</h5>
+      </div>
+
+      <!-- 1A: Genel ve Bilimsel Makaleler -->
+      <div *ngIf="scoutResult.articlesGeneral.length > 0" class="space-y-2">
+        <div class="flex items-center justify-between">
+          <h6 class="text-xs font-semibold text-sky-300 flex items-center gap-1.5">
+            <span>🔬 Genel ve Bilimsel Makaleler ({{ scoutResult.articlesGeneral.length }})</span>
+            <span class="text-[10px] text-slate-400 font-normal">· {{ countByLang(scoutResult.articlesGeneral).tr }} TR / {{ countByLang(scoutResult.articlesGeneral).foreign }} Yabancı</span>
+          </h6>
+          <button
+            type="button"
+            (click)="toggleBucket(scoutResult.articlesGeneral)"
+            class="text-[11px] px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+          >
+            {{ isBucketAllSelected(scoutResult.articlesGeneral) ? 'Bölümü Kaldır' : 'Bölümün Tümünü Seç' }}
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 gap-2">
+          <div
+            *ngFor="let item of scoutResult.articlesGeneral"
+            (click)="toggleItem(item)"
+            [class]="selectedIds.has(item.id) ? 'border-violet-500 bg-violet-950/25' : 'border-slate-800 bg-slate-900/75 hover:border-slate-600'"
+            class="rounded-xl border p-3 transition-all cursor-pointer"
+          >
+            <div class="flex items-start gap-3">
+              <div class="pt-0.5 shrink-0">
+                <input
+                  *ngIf="item.isImportable"
+                  type="checkbox"
+                  [checked]="selectedIds.has(item.id)"
+                  (click)="$event.stopPropagation(); toggleItem(item)"
+                  class="w-4 h-4 accent-violet-500 rounded cursor-pointer"
+                />
+                <span *ngIf="!item.isImportable" class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700" title="Doğrudan URL bulunamadı; manuel arama referansı">
+                  Referans
+                </span>
+              </div>
+              <div class="flex-1 min-w-0 space-y-1.5">
+                <div class="flex flex-wrap items-center gap-1.5 text-[10px]">
+                  <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700 uppercase font-medium">{{ item.language }}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-sky-950/70 text-sky-300 border border-sky-800/60">{{ getEraLabel(item.era) }}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-violet-950/70 text-violet-300 border border-violet-800/60">{{ getOriginLabel(item.discoveryOrigin) }}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">{{ getProviderLabel(item.sourceProvider) }}</span>
+                  <span *ngIf="item.hasFullTextPdf" class="px-1.5 py-0.5 rounded bg-emerald-950/80 text-emerald-300 border border-emerald-700/60">📄 Açık PDF</span>
+                </div>
+                <div class="text-sm font-medium text-white leading-snug">{{ item.title }}</div>
+                <div class="text-[11px] text-slate-400 flex flex-wrap items-center gap-2">
+                  <span>👤 {{ item.authorsOrChannel }}</span>
+                  <span *ngIf="item.yearOrDuration">· 📅 {{ item.yearOrDuration }}</span>
+                  <span *ngIf="item.venueOrPlatform">· 🏛️ {{ item.venueOrPlatform }}</span>
+                  <span *ngIf="item.citationOrViewCount">· 📊 {{ item.citationOrViewCount }} atıf</span>
+                </div>
+                <div *ngIf="item.curatorReason" class="text-xs text-slate-200 bg-slate-950/60 border border-slate-800 rounded-lg px-2.5 py-1.5">
+                  💡 {{ item.curatorReason }}
+                </div>
+                <div class="flex items-center gap-3 text-[11px]" (click)="$event.stopPropagation()">
+                  <a *ngIf="item.url" [href]="item.url" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline">Kaynağı Aç ↗</a>
+                  <a *ngIf="item.pdfUrl" [href]="item.pdfUrl" target="_blank" rel="noopener noreferrer" class="text-emerald-400 hover:underline">PDF ↗</a>
+                  <span *ngIf="item.doi" class="text-slate-500">DOI: {{ item.doi }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 1B: İslâm Düşüncesi Makaleleri -->
+      <div *ngIf="scoutResult.articlesIslamic.length > 0" class="space-y-2 pt-1">
+        <div class="flex items-center justify-between">
+          <h6 class="text-xs font-semibold text-amber-300 flex items-center gap-1.5">
+            <span>🕌 İslâm Düşüncesi Makaleleri — Klasik &amp; Yakın Dönem &amp; Güncel ({{ scoutResult.articlesIslamic.length }})</span>
+            <span class="text-[10px] text-slate-400 font-normal">· {{ countByLang(scoutResult.articlesIslamic).tr }} TR / {{ countByLang(scoutResult.articlesIslamic).foreign }} Yabancı</span>
+          </h6>
+          <button
+            type="button"
+            (click)="toggleBucket(scoutResult.articlesIslamic)"
+            class="text-[11px] px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+          >
+            {{ isBucketAllSelected(scoutResult.articlesIslamic) ? 'Bölümü Kaldır' : 'Bölümün Tümünü Seç' }}
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 gap-2">
+          <div
+            *ngFor="let item of scoutResult.articlesIslamic"
+            (click)="toggleItem(item)"
+            [class]="selectedIds.has(item.id) ? 'border-violet-500 bg-violet-950/25' : 'border-slate-800 bg-slate-900/75 hover:border-slate-600'"
+            class="rounded-xl border p-3 transition-all cursor-pointer"
+          >
+            <div class="flex items-start gap-3">
+              <div class="pt-0.5 shrink-0">
+                <input
+                  *ngIf="item.isImportable"
+                  type="checkbox"
+                  [checked]="selectedIds.has(item.id)"
+                  (click)="$event.stopPropagation(); toggleItem(item)"
+                  class="w-4 h-4 accent-violet-500 rounded cursor-pointer"
+                />
+                <span *ngIf="!item.isImportable" class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
+                  Referans
+                </span>
+              </div>
+              <div class="flex-1 min-w-0 space-y-1.5">
+                <div class="flex flex-wrap items-center gap-1.5 text-[10px]">
+                  <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700 uppercase font-medium">{{ item.language }}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-amber-950/70 text-amber-300 border border-amber-800/60">{{ getEraLabel(item.era) }}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-violet-950/70 text-violet-300 border border-violet-800/60">{{ getOriginLabel(item.discoveryOrigin) }}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">{{ getProviderLabel(item.sourceProvider) }}</span>
+                  <span *ngIf="item.hasFullTextPdf" class="px-1.5 py-0.5 rounded bg-emerald-950/80 text-emerald-300 border border-emerald-700/60">📄 Açık PDF</span>
+                </div>
+                <div class="text-sm font-medium text-white leading-snug">{{ item.title }}</div>
+                <div class="text-[11px] text-slate-400 flex flex-wrap items-center gap-2">
+                  <span>👤 {{ item.authorsOrChannel }}</span>
+                  <span *ngIf="item.yearOrDuration">· 📅 {{ item.yearOrDuration }}</span>
+                  <span *ngIf="item.venueOrPlatform">· 🏛️ {{ item.venueOrPlatform }}</span>
+                  <span *ngIf="item.citationOrViewCount">· 📊 {{ item.citationOrViewCount }} atıf</span>
+                </div>
+                <div *ngIf="item.curatorReason" class="text-xs text-slate-200 bg-slate-950/60 border border-slate-800 rounded-lg px-2.5 py-1.5">
+                  💡 {{ item.curatorReason }}
+                </div>
+                <div class="flex items-center gap-3 text-[11px]" (click)="$event.stopPropagation()">
+                  <a *ngIf="item.url" [href]="item.url" target="_blank" rel="noopener noreferrer" class="text-amber-400 hover:underline">Kaynağı Aç ↗</a>
+                  <a *ngIf="item.pdfUrl" [href]="item.pdfUrl" target="_blank" rel="noopener noreferrer" class="text-emerald-400 hover:underline">PDF ↗</a>
+                  <span *ngIf="item.doi" class="text-slate-500">DOI: {{ item.doi }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- KATEGORİ 2: VİDEOLAR (YOUTUBE) -->
+    <div *ngIf="(categoryViewFilter === 'all' || categoryViewFilter === 'videos') && totalVideoCount > 0" class="space-y-4 pt-2">
+      <div class="flex items-center gap-2 border-b border-rose-800/50 pb-1.5">
+        <span class="text-base">▶️</span>
+        <h5 class="text-sm font-semibold text-rose-300">Videolar &amp; Ders Anlatımları ({{ totalVideoCount }})</h5>
+      </div>
+
+      <!-- 2A: Genel ve Bilimsel Videolar -->
+      <div *ngIf="scoutResult.videosGeneral.length > 0" class="space-y-2">
+        <div class="flex items-center justify-between">
+          <h6 class="text-xs font-semibold text-sky-300">
+            🔬 Genel ve Bilimsel Videolar ({{ scoutResult.videosGeneral.length }})
+            <span class="text-[10px] text-slate-400 font-normal ml-1">· {{ countByLang(scoutResult.videosGeneral).tr }} TR / {{ countByLang(scoutResult.videosGeneral).foreign }} Yabancı</span>
+          </h6>
+          <button
+            type="button"
+            (click)="toggleBucket(scoutResult.videosGeneral)"
+            class="text-[11px] px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+          >
+            {{ isBucketAllSelected(scoutResult.videosGeneral) ? 'Bölümü Kaldır' : 'Bölümün Tümünü Seç' }}
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 gap-2">
+          <div
+            *ngFor="let item of scoutResult.videosGeneral"
+            (click)="toggleItem(item)"
+            [class]="selectedIds.has(item.id) ? 'border-violet-500 bg-violet-950/25' : 'border-slate-800 bg-slate-900/75 hover:border-slate-600'"
+            class="rounded-xl border p-3 transition-all cursor-pointer"
+          >
+            <div class="flex items-start gap-3">
+              <div class="pt-1 shrink-0">
+                <input
+                  type="checkbox"
+                  [checked]="selectedIds.has(item.id)"
+                  (click)="$event.stopPropagation(); toggleItem(item)"
+                  class="w-4 h-4 accent-violet-500 rounded cursor-pointer"
+                />
+              </div>
+              <img
+                *ngIf="item.thumbnailUrl"
+                [src]="item.thumbnailUrl"
+                [alt]="item.title"
+                class="w-24 h-14 object-cover rounded-lg border border-slate-700 shrink-0 hidden sm:block"
+              />
+              <div class="flex-1 min-w-0 space-y-1.5">
+                <div class="flex flex-wrap items-center gap-1.5 text-[10px]">
+                  <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700 uppercase font-medium">{{ item.language }}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-sky-950/70 text-sky-300 border border-sky-800/60">{{ getEraLabel(item.era) }}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-violet-950/70 text-violet-300 border border-violet-800/60">{{ getOriginLabel(item.discoveryOrigin) }}</span>
+                  <span *ngIf="item.yearOrDuration" class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">⏱️ {{ item.yearOrDuration }}</span>
+                </div>
+                <div class="text-sm font-medium text-white leading-snug">{{ item.title }}</div>
+                <div class="text-[11px] text-slate-400 flex flex-wrap items-center gap-2">
+                  <span>📺 {{ item.authorsOrChannel }}</span>
+                  <span *ngIf="item.citationOrViewCount">· 👁️ {{ item.citationOrViewCount | number }} görüntülenme</span>
+                </div>
+                <div *ngIf="item.curatorReason" class="text-xs text-slate-200 bg-slate-950/60 border border-slate-800 rounded-lg px-2.5 py-1.5">
+                  💡 {{ item.curatorReason }}
+                </div>
+                <div class="text-[11px]" (click)="$event.stopPropagation()">
+                  <a *ngIf="item.url" [href]="item.url" target="_blank" rel="noopener noreferrer" class="text-rose-400 hover:underline">YouTube'da İzle ↗</a>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2B: İslâm Düşüncesi Videoları -->
+      <div *ngIf="scoutResult.videosIslamic.length > 0" class="space-y-2 pt-1">
+        <div class="flex items-center justify-between">
+          <h6 class="text-xs font-semibold text-amber-300">
+            🕌 İslâm Düşüncesi Videoları ({{ scoutResult.videosIslamic.length }})
+            <span class="text-[10px] text-slate-400 font-normal ml-1">· {{ countByLang(scoutResult.videosIslamic).tr }} TR / {{ countByLang(scoutResult.videosIslamic).foreign }} Yabancı</span>
+          </h6>
+          <button
+            type="button"
+            (click)="toggleBucket(scoutResult.videosIslamic)"
+            class="text-[11px] px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+          >
+            {{ isBucketAllSelected(scoutResult.videosIslamic) ? 'Bölümü Kaldır' : 'Bölümün Tümünü Seç' }}
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 gap-2">
+          <div
+            *ngFor="let item of scoutResult.videosIslamic"
+            (click)="toggleItem(item)"
+            [class]="selectedIds.has(item.id) ? 'border-violet-500 bg-violet-950/25' : 'border-slate-800 bg-slate-900/75 hover:border-slate-600'"
+            class="rounded-xl border p-3 transition-all cursor-pointer"
+          >
+            <div class="flex items-start gap-3">
+              <div class="pt-1 shrink-0">
+                <input
+                  type="checkbox"
+                  [checked]="selectedIds.has(item.id)"
+                  (click)="$event.stopPropagation(); toggleItem(item)"
+                  class="w-4 h-4 accent-violet-500 rounded cursor-pointer"
+                />
+              </div>
+              <img
+                *ngIf="item.thumbnailUrl"
+                [src]="item.thumbnailUrl"
+                [alt]="item.title"
+                class="w-24 h-14 object-cover rounded-lg border border-slate-700 shrink-0 hidden sm:block"
+              />
+              <div class="flex-1 min-w-0 space-y-1.5">
+                <div class="flex flex-wrap items-center gap-1.5 text-[10px]">
+                  <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700 uppercase font-medium">{{ item.language }}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-amber-950/70 text-amber-300 border border-amber-800/60">{{ getEraLabel(item.era) }}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-violet-950/70 text-violet-300 border border-violet-800/60">{{ getOriginLabel(item.discoveryOrigin) }}</span>
+                  <span *ngIf="item.yearOrDuration" class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">⏱️ {{ item.yearOrDuration }}</span>
+                </div>
+                <div class="text-sm font-medium text-white leading-snug">{{ item.title }}</div>
+                <div class="text-[11px] text-slate-400 flex flex-wrap items-center gap-2">
+                  <span>📺 {{ item.authorsOrChannel }}</span>
+                  <span *ngIf="item.citationOrViewCount">· 👁️ {{ item.citationOrViewCount | number }} görüntülenme</span>
+                </div>
+                <div *ngIf="item.curatorReason" class="text-xs text-slate-200 bg-slate-950/60 border border-slate-800 rounded-lg px-2.5 py-1.5">
+                  💡 {{ item.curatorReason }}
+                </div>
+                <div class="text-[11px]" (click)="$event.stopPropagation()">
+                  <a *ngIf="item.url" [href]="item.url" target="_blank" rel="noopener noreferrer" class="text-amber-400 hover:underline">YouTube'da İzle ↗</a>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Boş Sonuç Durumu -->
+    <div *ngIf="totalArticleCount + totalVideoCount === 0" class="p-6 text-center rounded-xl bg-slate-900/70 border border-slate-800 text-xs text-slate-400">
+      Bu konu için seçili filtrelerle uygun kaynak bulunamadı. Farklı anahtar kelimeler deneyin veya tüm dil/perspektif filtrelerini açın.
+    </div>
+
+    <!-- Alt Toplu Ekleme Çubuğu -->
+    <div
+      *ngIf="selectedIds.size > 0"
+      class="sticky bottom-3 z-20 p-3.5 rounded-xl bg-slate-900/95 border border-violet-500/70 shadow-2xl shadow-violet-950/60 flex flex-wrap items-center justify-between gap-3 backdrop-blur"
+    >
+      <div class="text-xs text-white">
+        <span class="font-semibold text-violet-300">Seçilen Kaynaklar:</span>
+        {{ selectedCounts.articles }} Makale / Doküman, {{ selectedCounts.videos }} Video
+        <span class="text-slate-400 ml-1">
+          ({{ kullanimTuru === 0 ? 'Doğrudan Kaynak' : 'Dış Kaynak' }} · {{ indekslemeTuru === 0 ? 'Ham Kaynak' : 'Özet Kaynak' }})
+        </span>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <button
+          type="button"
+          (click)="selectedIds.clear()"
+          [disabled]="isImporting"
+          class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs cursor-pointer"
+        >
+          Temizle
+        </button>
+        <button
+          type="button"
+          (click)="importSelected()"
+          [disabled]="isImporting"
+          class="px-4 py-2 rounded-lg bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-50 text-white text-xs font-semibold shadow-lg shadow-emerald-600/30 cursor-pointer flex items-center gap-2"
+        >
+          <span *ngIf="isImporting" class="inline-block w-3.5 h-3.5 border-2 border-white/40 border-t-white rounded-full animate-spin"></span>
+          <span>{{ isImporting ? 'Ekleniyor...' : '➕ Seçilenleri Eğitime Ekle (' + selectedCounts.total + ')' }}</span>
+        </button>
+      </div>
+    </div>
+  </div>
+</div>

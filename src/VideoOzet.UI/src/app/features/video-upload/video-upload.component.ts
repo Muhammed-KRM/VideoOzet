@@ -4,18 +4,20 @@ import { ApiService } from '../../core/services/api.service';
 import { firstValueFrom } from 'rxjs';
 import { YoutubeBrowserComponent } from '../remote-import/youtube-browser.component';
 import { UrlImportComponent } from '../remote-import/url-import.component';
+import { AcademicBrowserComponent } from '../remote-import/academic-browser.component';
+import { AiSourceScoutComponent } from '../remote-import/ai-source-scout.component';
 
 @Component({
   selector: 'app-video-upload',
   standalone: true,
-  imports: [CommonModule, YoutubeBrowserComponent, UrlImportComponent],
+  imports: [CommonModule, YoutubeBrowserComponent, UrlImportComponent, AcademicBrowserComponent, AiSourceScoutComponent],
   templateUrl: './video-upload.component.html'
 })
 export class VideoUploadComponent {
   @Input() egitimId!: string;
   @Output() uploadComplete = new EventEmitter<void>();
 
-  activeTab: 'file' | 'youtube' | 'direct-url' = 'file';
+  activeTab: 'file' | 'youtube' | 'academic' | 'ai-scout' | 'direct-url' = 'file';
   youtubeSubMode: 'search' | 'link' = 'search';
 
   isDragging = false;

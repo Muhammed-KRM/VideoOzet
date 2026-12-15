@@ -85,6 +85,9 @@ public static class ServiceRegistration
         services.AddScoped<ISourceContextBuilder, SourceContextBuilder>();
         services.AddScoped<IQualityCheckService, QualityCheckService>();
         services.AddScoped<IStudioQaService, StudioQaService>();
+        services.AddScoped<IAcademicResearchService, AcademicResearchService>();
+        services.AddScoped<IAiSourceScoutService, AiSourceScoutService>();
+        services.AddScoped<IPlanningBriefAssistantService, PlanningBriefAssistantService>();
         services.AddScoped<ILogService, LogManager>();
         services.AddHttpClient();
         services.AddSingleton<IAiProviderSettingsService, AiProviderSettingsService>();

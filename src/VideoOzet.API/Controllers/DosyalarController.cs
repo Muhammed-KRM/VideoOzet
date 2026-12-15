@@ -203,6 +203,46 @@ public class DosyalarController : ControllerBase
         });
     }
 
+    [HttpPost("{tip}/{id:guid}/cevir")]
+    public async Task<IActionResult> TranslateSingle(Guid egitimId, string tip, Guid id, [FromQuery] bool force = false)
+    {
+        if (tip.Equals("dokuman", StringComparison.OrdinalIgnoreCase))
+        {
+            var result = await _dokumanService.QueueTranslationAsync(id, force);
+            return result.KuyrugaAlindi
+                ? Accepted(new { kuyrugaAlindi = true, tip = result.Tip, id = result.Id, message = result.Mesaj })
+                : Ok(new { kuyrugaAlindi = false, tip = result.Tip, id = result.Id, message = result.Mesaj });
+        }
+
+        if (tip.Equals("video", StringComparison.OrdinalIgnoreCase))
+        {
+            var result = await _videoService.QueueTranslationAsync(id, force);
+            return result.KuyrugaAlindi
+                ? Accepted(new { kuyrugaAlindi = true, tip = result.Tip, id = result.Id, message = result.Mesaj })
+                : Ok(new { kuyrugaAlindi = false, tip = result.Tip, id = result.Id, message = result.Mesaj });
+        }
+
+        return BadRequest("Geçersiz kaynak tipi. 'video' veya 'dokuman' olmalıdır.");
+    }
+
+    [HttpPost("hepsini-cevir")]
+    public async Task<IActionResult> TranslateAll(Guid egitimId, [FromQuery] bool force = false)
+    {
+        var queuedDocs = await _dokumanService.QueueAllTranslationsByEgitimIdAsync(egitimId, force);
+        var queuedVideos = await _videoService.QueueAllTranslationsByEgitimIdAsync(egitimId, force);
+        var total = queuedDocs + queuedVideos;
+
+        return Accepted(new
+        {
+            kuyrugaAlinanToplam = total,
+            kuyrugaAlinanDokumanSayisi = queuedDocs,
+            kuyrugaAlinanVideoSayisi = queuedVideos,
+            message = total > 0
+                ? $"{total} yabancı kaynak ({queuedDocs} doküman, {queuedVideos} video) Türkçe çeviri kuyruğuna alındı (orijinal RAG indeksi korunur)."
+                : "Çevrilecek bekleyen yabancı kaynak bulunamadı."
+        });
+    }
+
     [HttpGet("dokumanlar")]
     public async Task<IActionResult> GetDokumanlar(Guid egitimId)
     {

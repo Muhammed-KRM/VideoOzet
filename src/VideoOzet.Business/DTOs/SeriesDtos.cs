@@ -6,8 +6,30 @@ namespace VideoOzet.Business.DTOs;
 public class CreateSeriesRequestDto
 {
     public string Odak { get; set; } = string.Empty;
+    public string PlanlamaBrifi { get; set; } = string.Empty;
     public string HedefKitle { get; set; } = string.Empty;
     public string EkTonTalimati { get; set; } = string.Empty;
+}
+
+public class SplitRawPromptRequestDto
+{
+    public string HamPrompt { get; set; } = string.Empty;
+}
+
+public class SplitPromptFieldsDto
+{
+    public string Odak { get; set; } = string.Empty;
+    public string PlanlamaBrifi { get; set; } = string.Empty;
+    public string EkTonTalimati { get; set; } = string.Empty;
+}
+
+public class SuggestedDirectiveEpisodeSummaryDto
+{
+    public int BolumNo { get; set; }
+    public string CalismaBasligi { get; set; } = string.Empty;
+    public int HedefSureDk { get; set; }
+    public string AnaFikir { get; set; } = string.Empty;
+    public List<string> Konular { get; set; } = new();
 }
 
 public class SeriesDraftDto
@@ -183,6 +205,7 @@ public class SeriesEpisodeGenerationRequest
     public string BolumKonulariJson { get; set; } = "[]";
     public string SahneIskeletiJson { get; set; } = "[]";
     public string YazarTeziVeGenelOdak { get; set; } = string.Empty;
+    public string PlanlamaBrifi { get; set; } = string.Empty;
 
     private string? _seriKonusu;
     public string SeriKonusu

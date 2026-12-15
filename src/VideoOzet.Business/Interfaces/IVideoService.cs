@@ -16,6 +16,8 @@ public interface IVideoService
     Task RetryVideoAsync(Guid id);
     Task ResetQueueForEgitimAsync(Guid egitimId);
     Task<int> ReindexAllByEgitimIdAsync(Guid egitimId);
+    Task<TranslateSingleResultDto> QueueTranslationAsync(Guid id, bool force = false);
+    Task<int> QueueAllTranslationsByEgitimIdAsync(Guid egitimId, bool force = false);
     Task UpdateKullanimTuruAsync(Guid id, KaynakKullanimTuru kullanimTuru);
     Task<KaynakIcerikDetayDto?> GetVideoIcerikDetayAsync(Guid id);
     Task<InspectRemoteUrlResponseDto> InspectRemoteUrlAsync(Guid egitimId, InspectRemoteUrlRequestDto request, CancellationToken ct = default);

@@ -64,6 +64,9 @@ export class SeriesPlannerComponent implements OnInit, OnDestroy {
   isDrafting = false;
   onayTalimati = '';
   isApproving = false;
+  isSuggestingDirective = false;
+  suggestionDismissed = false;
+  directiveCopiedToast = false;
 
   private subs: Subscription[] = [];
 
@@ -456,6 +459,42 @@ export class SeriesPlannerComponent implements OnInit, OnDestroy {
   get canApprove(): boolean {
     const p = this.data?.guncelPlan;
     return !!p && !p.onaylandi && p.durum === 'OnayBekliyor' && (p.seriBolumler?.length ?? 0) > 0;
+  }
+
+  get onerilenUretimTalimati(): string {
+    return String(this.data?.guncelPlan?.onerilenUretimTalimati || '').trim();
+  }
+
+  acceptSuggestedDirective() {
+    if (!this.onerilenUretimTalimati) return;
+    this.onayTalimati = this.onerilenUretimTalimati;
+    this.directiveCopiedToast = true;
+    setTimeout(() => {
+      this.directiveCopiedToast = false;
+    }, 2500);
+  }
+
+  dismissSuggestedDirective() {
+    this.suggestionDismissed = true;
+  }
+
+  regenerateSuggestedDirective() {
+    if (!this.data?.guncelPlan || this.isSuggestingDirective) return;
+    this.isSuggestingDirective = true;
+    this.apiService.suggestProductionDirective(this.contentRequestId, this.data.guncelPlan.planNo).subscribe({
+      next: (res) => {
+        if (this.data?.guncelPlan) {
+          this.data.guncelPlan.onerilenUretimTalimati = res?.onerilenUretimTalimati || '';
+        }
+        this.suggestionDismissed = false;
+        this.isSuggestingDirective = false;
+      },
+      error: (err) => {
+        console.error('Üretim direktifi önerme hatası', err);
+        this.isSuggestingDirective = false;
+        alert('Üretim direktifi önerisi oluşturulamadı: ' + (err.error?.mesaj || err.message));
+      }
+    });
   }
 
   startPolling() {

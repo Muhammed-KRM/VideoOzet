@@ -17,6 +17,10 @@ public class SeriPlaniConfiguration : IEntityTypeConfiguration<SeriPlani>
             .HasDefaultValue(string.Empty)
             .IsRequired();
 
+        builder.Property(x => x.OnerilenUretimTalimati)
+            .HasDefaultValue(string.Empty)
+            .IsRequired();
+
         builder.HasIndex(x => new { x.ContentRequestId, x.PlanNo }).IsUnique();
 
         builder.HasOne(x => x.ContentRequest)

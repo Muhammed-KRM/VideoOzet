@@ -511,7 +511,7 @@ public class ClaudeSynthesisProvider : ISynthesisProvider
 
                 try
                 {
-                    using var httpClient = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromMinutes(6) };
+                    using var httpClient = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromMinutes(10) };
                     int initialMaxTokens = proxyModel.Contains("gemini", StringComparison.OrdinalIgnoreCase) ? 65536 : 16384;
 
                     var requestPayload = new Dictionary<string, object>
@@ -521,7 +521,8 @@ public class ClaudeSynthesisProvider : ISynthesisProvider
                         {
                             new { role = "user", content = prompt }
                         },
-                        ["max_tokens"] = initialMaxTokens
+                        ["max_tokens"] = initialMaxTokens,
+                        ["stream"] = true
                     };
 
                     if (!IsReasoningModelName(proxyModel))
@@ -546,13 +547,14 @@ public class ClaudeSynthesisProvider : ISynthesisProvider
                         }
                         requestMessage.Content = jsonContent;
 
-                        response = await httpClient.SendAsync(requestMessage, ct);
-                        responseString = await response.Content.ReadAsStringAsync(ct);
+                        response = await httpClient.SendAsync(requestMessage, System.Net.Http.HttpCompletionOption.ResponseHeadersRead, ct);
 
                         if (response.IsSuccessStatusCode)
                         {
                             break;
                         }
+
+                        responseString = await response.Content.ReadAsStringAsync(ct);
 
                         if ((int)response.StatusCode == 400 && subTry < 2)
                         {
@@ -579,6 +581,13 @@ public class ClaudeSynthesisProvider : ISynthesisProvider
 
                     if (response != null && response.IsSuccessStatusCode)
                     {
+                        var mediaType = response.Content.Headers.ContentType?.MediaType ?? string.Empty;
+                        if (mediaType.Contains("event-stream", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return await ReadSseChatCompletionAsync(response, proxyModel, ct);
+                        }
+
+                        responseString = await response.Content.ReadAsStringAsync(ct);
                         using var jsonDoc = JsonDocument.Parse(responseString);
                         var root = jsonDoc.RootElement;
                         if (root.TryGetProperty("choices", out var choices) && choices.GetArrayLength() > 0)
@@ -1552,6 +1561,8 @@ public class ClaudeSynthesisProvider : ISynthesisProvider
         var sb = new StringBuilder();
         if (!string.IsNullOrWhiteSpace(req.YazarTeziVeGenelOdak))
             sb.AppendLine($"- Serinin Ana Odak ve Yazar Tezi: {req.YazarTeziVeGenelOdak}");
+        if (!string.IsNullOrWhiteSpace(req.PlanlamaBrifi))
+            sb.AppendLine($"- Yazarın Araştırma ve Planlama Brifi:\n{req.PlanlamaBrifi.Trim()}");
         if (!string.IsNullOrWhiteSpace(req.AnaFikir))
             sb.AppendLine($"- Bu Bölümün Ana Tezi: {req.AnaFikir}");
         if (!string.IsNullOrWhiteSpace(req.Kanca))
@@ -1934,5 +1945,79 @@ public class ClaudeSynthesisProvider : ISynthesisProvider
     public async Task<string> AskStudioQuestionAsync(string prompt, CancellationToken ct = default)
     {
         return await CallLlmAsync(prompt, ct, taskType: "videoplan");
+    }
+
+    private static async Task<(string Text, string FinishReason)> ReadSseChatCompletionAsync(
+        System.Net.Http.HttpResponseMessage response,
+        string proxyModel,
+        CancellationToken ct)
+    {
+        var contentSb = new StringBuilder();
+        var finishReason = "stop";
+
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        using var reader = new System.IO.StreamReader(stream, Encoding.UTF8);
+
+        while (!reader.EndOfStream)
+        {
+            ct.ThrowIfCancellationRequested();
+            var line = await reader.ReadLineAsync(ct);
+            if (string.IsNullOrWhiteSpace(line))
+                continue;
+
+            var trimmed = line.Trim();
+            if (!trimmed.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var data = trimmed.Substring(5).Trim();
+            if (string.IsNullOrWhiteSpace(data))
+                continue;
+
+            if (string.Equals(data, "[DONE]", StringComparison.OrdinalIgnoreCase))
+                break;
+
+            using var chunkDoc = JsonDocument.Parse(data);
+            var root = chunkDoc.RootElement;
+
+            if (root.TryGetProperty("error", out var errProp) && errProp.ValueKind != JsonValueKind.Null)
+            {
+                throw new InvalidOperationException($"Yerel Proxy stream hatası: {errProp}");
+            }
+
+            if (root.TryGetProperty("choices", out var choices) &&
+                choices.ValueKind == JsonValueKind.Array &&
+                choices.GetArrayLength() > 0)
+            {
+                var firstChoice = choices[0];
+                if (firstChoice.TryGetProperty("finish_reason", out var fr) && fr.ValueKind == JsonValueKind.String)
+                {
+                    var frStr = fr.GetString();
+                    if (!string.IsNullOrWhiteSpace(frStr))
+                        finishReason = frStr;
+                }
+
+                if (firstChoice.TryGetProperty("delta", out var delta) &&
+                    delta.ValueKind == JsonValueKind.Object &&
+                    delta.TryGetProperty("content", out var deltaContent) &&
+                    deltaContent.ValueKind == JsonValueKind.String)
+                {
+                    contentSb.Append(deltaContent.GetString());
+                }
+                else if (firstChoice.TryGetProperty("message", out var msg) &&
+                         msg.ValueKind == JsonValueKind.Object &&
+                         msg.TryGetProperty("content", out var msgContent) &&
+                         msgContent.ValueKind == JsonValueKind.String)
+                {
+                    contentSb.Append(msgContent.GetString());
+                }
+            }
+        }
+
+        if (contentSb.Length > 0)
+        {
+            return (contentSb.ToString(), finishReason);
+        }
+
+        throw new InvalidOperationException($"Yerel Proxy ({proxyModel}) SSE akışı boş içerik döndürdü.");
     }
 }

@@ -175,4 +175,92 @@ public class SeriesPlanConsumerTests
                 $"{entityType.ClrType.Name}.Id istemci tarafında Guid.NewGuid() ile üretiliyor");
         }
     }
+
+    [Fact]
+    public async Task Consume_LargeCourseWithOver25Sources_ShouldUseTwoStagePlanning_MapSourceNumbersAndBatchScenes()
+    {
+        var (db, requestId, egitimId) = CreateDb();
+        var cards = Enumerable.Range(1, 30)
+            .Select(i => new VideoOzet.Business.DTOs.CourseSourceCardDto(
+                kaynakId: Guid.NewGuid(),
+                kaynakTuru: i % 2 == 0 ? "Dokuman" : "Video",
+                baslik: $"Kaynak {i}",
+                dil: "tr",
+                kullanimTuru: "DogrudanReferans",
+                tahminiToplamSureDk: 15,
+                konular: new List<string> { $"Adalet Kavramı {i}", $"Felsefi Tartışma {i}" },
+                ozetBilgi: $"Özet {i}"))
+            .ToList();
+
+        var synthesis = new Mock<ISynthesisProvider>();
+        synthesis.Setup(s => s.AskStudioQuestionAsync(It.Is<string>(p => p.Contains("Ana Bölüm Haritası (Aşama 1)")), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("""
+                {
+                  "VideoSayisi": 5,
+                  "VarsayilanVideoSuresiDk": 20,
+                  "OneridenFarkli": false,
+                  "DisaridaBirakilanlar": [],
+                  "SeriHaritasi": [
+                    { "BolumNo": 1, "CalismaBasligi": "Adaletin Kozmik Kökleri", "Kanca": "H1", "HedefSureDk": 20, "AnaFikir": "M1", "Konular": ["K1"], "AtananKaynakNolari": [1, 2] },
+                    { "BolumNo": 2, "CalismaBasligi": "Şerrin Doğası ve Hikmet", "Kanca": "H2", "HedefSureDk": 20, "AnaFikir": "M2", "Konular": ["K2"], "AtananKaynakNolari": [3, 4] },
+                    { "BolumNo": 3, "CalismaBasligi": "İrade, İmtihan ve Sorumluluk", "Kanca": "H3", "HedefSureDk": 20, "AnaFikir": "M3", "Konular": ["K3"], "AtananKaynakNolari": [5] },
+                    { "BolumNo": 4, "CalismaBasligi": "Doğu ve Batı Teodiseleri", "Kanca": "H4", "HedefSureDk": 20, "AnaFikir": "M4", "Konular": ["K4"], "AtananKaynakNolari": [6] },
+                    { "BolumNo": 5, "CalismaBasligi": "Adalet-i Mahza Sentezi", "Kanca": "H5", "HedefSureDk": 20, "AnaFikir": "M5", "Konular": ["K5"], "AtananKaynakNolari": [7] }
+                  ]
+                }
+                """);
+
+        synthesis.Setup(s => s.AskStudioQuestionAsync(It.Is<string>(p => p.Contains("Sahne Planlayıcısısın") && p.Contains("(1..4 / Toplam 5)")), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("""
+                {
+                  "Bolumler": [
+                    { "BolumNo": 1, "SahneIskeleti": [{ "SahneNo": 1, "Baslik": "Açılış", "TahminiSureDk": 20, "AciklamaVeArgumanlar": "Arg1", "AtananKaynakKodlari": ["Kaynak 1"] }] },
+                    { "BolumNo": 2, "SahneIskeleti": [{ "SahneNo": 1, "Baslik": "Sahne 2", "TahminiSureDk": 20, "AciklamaVeArgumanlar": "Arg2", "AtananKaynakKodlari": ["Kaynak 3"] }] },
+                    { "BolumNo": 3, "SahneIskeleti": [{ "SahneNo": 1, "Baslik": "Sahne 3", "TahminiSureDk": 20, "AciklamaVeArgumanlar": "Arg3", "AtananKaynakKodlari": ["Kaynak 5"] }] },
+                    { "BolumNo": 4, "SahneIskeleti": [{ "SahneNo": 1, "Baslik": "Sahne 4", "TahminiSureDk": 20, "AciklamaVeArgumanlar": "Arg4", "AtananKaynakKodlari": ["Kaynak 6"] }] }
+                  ]
+                }
+                """);
+
+        synthesis.Setup(s => s.AskStudioQuestionAsync(It.Is<string>(p => p.Contains("Sahne Planlayıcısısın") && p.Contains("(5..5 / Toplam 5)")), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("""
+                {
+                  "Bolumler": [
+                    { "BolumNo": 5, "SahneIskeleti": [{ "SahneNo": 1, "Baslik": "Final", "TahminiSureDk": 20, "AciklamaVeArgumanlar": "Arg5", "AtananKaynakKodlari": ["Kaynak 7"] }] }
+                  ]
+                }
+                """);
+
+        var mapper = new Mock<ISourceTopicMapper>();
+        mapper.Setup(m => m.GetStructuredSourceCardsAsync(egitimId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(cards);
+
+        var consumer = new SeriesPlanConsumer(db, synthesis.Object, mapper.Object,
+            new Mock<ILogService>().Object, new Mock<ILogger<SeriesPlanConsumer>>().Object);
+
+        var ctx = new Mock<ConsumeContext<SeriesPlanRequestedEvent>>();
+        ctx.Setup(c => c.Message).Returns(new SeriesPlanRequestedEvent { ContentRequestId = requestId, EgitimId = egitimId });
+        ctx.Setup(c => c.Publish(It.IsAny<PipelineProgressEvent>(), It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+        ctx.Setup(c => c.Publish(It.IsAny<SeriesPlanGeneratedEvent>(), It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+        ctx.Setup(c => c.Publish(It.IsAny<ContentErrorEvent>(), It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+
+        await consumer.Consume(ctx.Object);
+
+        db.ChangeTracker.Clear();
+        var plan = await db.SeriPlanlari.Include(p => p.SeriBolumler).SingleAsync(p => p.ContentRequestId == requestId);
+        plan.Durum.Should().Be(SeriPlanDurumu.OnayBekliyor);
+        plan.VideoSayisi.Should().Be(5);
+
+        var ep1 = plan.SeriBolumler.Single(b => b.BolumNo == 1);
+        ep1.AtananKaynaklarJson.Should().Contain(cards[0].KaynakId.ToString());
+        ep1.AtananKaynaklarJson.Should().Contain(cards[1].KaynakId.ToString());
+        var ep1Scenes = System.Text.Json.JsonSerializer.Deserialize<List<VideoOzet.Business.DTOs.SeriesSceneOutlineItemDto>>(ep1.SahneIskeletiJson);
+        ep1Scenes.Should().ContainSingle(s => s.Baslik == "Açılış");
+
+        var allAssignedCount = plan.SeriBolumler
+            .SelectMany(b => System.Text.Json.JsonSerializer.Deserialize<List<string>>(b.AtananKaynaklarJson) ?? new List<string>())
+            .Distinct()
+            .Count();
+        allAssignedCount.Should().Be(30);
+    }
 }

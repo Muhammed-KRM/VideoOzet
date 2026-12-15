@@ -152,6 +152,13 @@ namespace VideoOzet.Data.Migrations
                         .HasColumnName("olusturma_tarihi")
                         .HasDefaultValueSql("now()");
 
+                    b.Property<string>("PlanlamaBrifi")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasDefaultValue("")
+                        .HasColumnName("PlanlamaBrifi");
+
                     b.Property<DateTime?>("TamamlanmaTarihi")
                         .HasColumnType("timestamptz")
                         .HasColumnName("tamamlanma_tarihi");
@@ -999,6 +1006,12 @@ namespace VideoOzet.Data.Migrations
 
                     b.Property<bool>("OneridenFarkli")
                         .HasColumnType("boolean");
+
+                    b.Property<string>("OnerilenUretimTalimati")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasDefaultValue("");
 
                     b.Property<int>("PlanNo")
                         .HasColumnType("integer");

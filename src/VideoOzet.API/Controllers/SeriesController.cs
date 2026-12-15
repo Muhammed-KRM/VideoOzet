@@ -27,6 +27,7 @@ public class SeriesController : ControllerBase
     private readonly ISourceContextBuilder? _sourceContextBuilder;
     private readonly IQualityCheckService? _qcService;
     private readonly ISynthesisProvider? _synthesisProvider;
+    private readonly IPlanningBriefAssistantService? _planningBriefAssistant;
 
     public SeriesController(
         AppDbContext dbContext,
@@ -34,7 +35,8 @@ public class SeriesController : ControllerBase
         ISourceTopicMapper? sourceTopicMapper = null,
         ISourceContextBuilder? sourceContextBuilder = null,
         IQualityCheckService? qcService = null,
-        ISynthesisProvider? synthesisProvider = null)
+        ISynthesisProvider? synthesisProvider = null,
+        IPlanningBriefAssistantService? planningBriefAssistant = null)
     {
         _dbContext = dbContext;
         _publishEndpoint = publishEndpoint;
@@ -42,6 +44,7 @@ public class SeriesController : ControllerBase
         _sourceContextBuilder = sourceContextBuilder;
         _qcService = qcService;
         _synthesisProvider = synthesisProvider;
+        _planningBriefAssistant = planningBriefAssistant;
     }
 
     /// <summary>
@@ -58,7 +61,8 @@ public class SeriesController : ControllerBase
         var contentRequest = new ContentRequest
         {
             EgitimId = egitimId,
-            Konu = requestDto.Odak,
+            Konu = requestDto.Odak ?? string.Empty,
+            PlanlamaBrifi = requestDto.PlanlamaBrifi ?? string.Empty,
             HedefKitle = requestDto.HedefKitle,
             EkTonTalimati = requestDto.EkTonTalimati,
             Mod = IcerikModu.Planli, // Yeni mod
@@ -117,6 +121,7 @@ public class SeriesController : ControllerBase
             request.Id,
             request.EgitimId,
             request.Konu,
+            request.PlanlamaBrifi,
             request.HedefKitle,
             request.EkTonTalimati,
             Durum = request.Durum.ToString(),
@@ -147,6 +152,7 @@ public class SeriesController : ControllerBase
                 currentPlan.DisaridaBirakilanlarJson,
                 currentPlan.KullaniciKisitlariJson,
                 currentPlan.OnayTalimati,
+                currentPlan.OnerilenUretimTalimati,
                 currentPlan.OneridenFarkli,
                 currentPlan.Onaylandi,
                 Durum = currentPlan.Durum.ToString(),
@@ -827,6 +833,8 @@ public class SeriesController : ControllerBase
         var authorThesisParts = new List<string>();
         if (!string.IsNullOrWhiteSpace(request?.Konu))
             authorThesisParts.Add(request.Konu.Trim());
+        if (!string.IsNullOrWhiteSpace(request?.PlanlamaBrifi))
+            authorThesisParts.Add($"Araştırma Brifi: {request.PlanlamaBrifi.Trim()}");
         if (!string.IsNullOrWhiteSpace(request?.EkTonTalimati))
             authorThesisParts.Add(request.EkTonTalimati.Trim());
         if (!string.IsNullOrWhiteSpace(bolum.SeriPlani?.OnayTalimati))
@@ -1293,5 +1301,112 @@ public class SeriesController : ControllerBase
         catch { }
 
         return list.Distinct().ToList();
+    }
+
+    /// <summary>
+    /// Dışarıdan yapıştırılan uzun planlama promptunu Ana Konu, Araştırma & Planlama Brifi ve Ek Ton alanlarına ayırır.
+    /// </summary>
+    [HttpPost("api/series-requests/split-prompt")]
+    public async Task<IActionResult> SplitRawPrompt([FromBody] SplitRawPromptRequestDto dto, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(dto?.HamPrompt))
+            return BadRequest(new { Mesaj = "Ayrıştırılacak prompt metni boş olamaz." });
+
+        var assistant = ResolvePlanningBriefAssistant();
+        if (assistant != null)
+        {
+            var result = await assistant.SplitRawPromptIntoFieldsAsync(dto.HamPrompt, ct);
+            return Ok(result);
+        }
+
+        return Ok(PlanningBriefAssistantService.SplitDeterministic(dto.HamPrompt));
+    }
+
+    /// <summary>
+    /// Oluşturulan seri planı, odak konusu ve planlama brifine göre bölüm dökümanı üretim direktifi önerisi üretir.
+    /// </summary>
+    [HttpPost("api/series-requests/{id:guid}/plans/{planNo:int}/suggest-directive")]
+    public async Task<IActionResult> SuggestProductionDirective(Guid id, int planNo, CancellationToken ct = default)
+    {
+        var request = await _dbContext.ContentRequests
+            .AsNoTracking()
+            .FirstOrDefaultAsync(x => x.Id == id, ct);
+
+        if (request == null)
+            return NotFound(new { Mesaj = "İçerik talebi bulunamadı." });
+
+        var plan = await _dbContext.SeriPlanlari
+            .Include(p => p.SeriBolumler)
+            .FirstOrDefaultAsync(p => p.ContentRequestId == id && p.PlanNo == planNo, ct);
+
+        if (plan == null)
+            return NotFound(new { Mesaj = "Plan bulunamadı." });
+
+        var episodeSummaries = plan.SeriBolumler
+            .OrderBy(b => b.BolumNo)
+            .Select(b => new SuggestedDirectiveEpisodeSummaryDto
+            {
+                BolumNo = b.BolumNo,
+                CalismaBasligi = b.CalismaBasligi,
+                HedefSureDk = b.HedefSureDk,
+                AnaFikir = b.AnaFikir,
+                Konular = ParseJsonStringArraySafe(b.KonularJson)
+            })
+            .ToList();
+
+        var assistant = ResolvePlanningBriefAssistant();
+        string suggested = assistant != null
+            ? await assistant.SuggestEpisodeProductionDirectiveAsync(
+                request.Konu,
+                request.PlanlamaBrifi,
+                request.EkTonTalimati,
+                request.HedefKitle,
+                episodeSummaries,
+                ct)
+            : PlanningBriefAssistantService.BuildDeterministicProductionDirective(
+                request.Konu,
+                request.PlanlamaBrifi,
+                request.EkTonTalimati,
+                request.HedefKitle,
+                episodeSummaries);
+
+        plan.OnerilenUretimTalimati = suggested;
+        await _dbContext.SaveChangesAsync(ct);
+
+        return Ok(new { OnerilenUretimTalimati = suggested });
+    }
+
+    private IPlanningBriefAssistantService? ResolvePlanningBriefAssistant()
+    {
+        if (_planningBriefAssistant != null)
+            return _planningBriefAssistant;
+
+        return _synthesisProvider != null
+            ? new PlanningBriefAssistantService(_synthesisProvider)
+            : null;
+    }
+
+    private static List<string> ParseJsonStringArraySafe(string? raw)
+    {
+        var list = new List<string>();
+        if (string.IsNullOrWhiteSpace(raw))
+            return list;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(raw);
+            if (doc.RootElement.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in doc.RootElement.EnumerateArray())
+                {
+                    var s = item.ValueKind == JsonValueKind.String ? item.GetString() : item.ToString();
+                    if (!string.IsNullOrWhiteSpace(s))
+                        list.Add(s.Trim());
+                }
+            }
+        }
+        catch { }
+
+        return list;
     }
 }

@@ -18,9 +18,9 @@
     <!-- Sol Kolon: Video Listesi ve Yükleme Alanı -->
     <div class="lg:col-span-2 space-y-6">
       <div class="bg-slate-800 rounded-xl p-6 border border-slate-700/50">
-        <div class="flex items-center justify-between mb-4">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
           <h2 class="text-xl font-semibold text-white">Dosyalar ({{ egitim.videos?.length || 0 }})</h2>
-          <div class="flex gap-2">
+          <div class="flex flex-wrap gap-2">
             <button (click)="resetQueue()" class="px-3 py-1.5 text-xs font-medium bg-rose-500/20 text-rose-400 hover:bg-rose-500/30 rounded-lg border border-rose-500/30 transition-colors flex items-center gap-1.5">
               <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
@@ -47,6 +47,16 @@
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19.428 15.428a2 2 0 00-1.022-.547l-2.387-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 10.172V5L8 4z" />
               </svg>
               <span>{{ isReindexing ? 'İndeksleniyor...' : 'Ham Metinle Yeniden İndeksle' }}</span>
+            </button>
+            <button (click)="translateAllFiles()"
+                    [disabled]="isTranslatingAll"
+                    title="Çevrilmemiş tüm yabancı video ve dokümanların ham metnini Türkçeye çevir (orijinal RAG indeksi korunur)"
+                    class="px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors flex items-center gap-1.5 disabled:opacity-50 bg-emerald-500/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30 cursor-pointer">
+              <span>🌐</span>
+              <span>{{ isTranslatingAll ? 'Çeviri Sıraya Alınıyor...' : 'Hepsini Çevir' }}</span>
+              <span *ngIf="untranslatedForeignCount > 0" class="px-1.5 py-0.2 rounded-full bg-emerald-400 text-slate-950 font-bold text-[10px]">
+                {{ untranslatedForeignCount }}
+              </span>
             </button>
           </div>
         </div>
@@ -157,9 +167,10 @@
 
                   <!-- Orijinal Dil Rozeti (Yabancı dil ise) -->
                   <span *ngIf="v.orijinalDil && v.orijinalDil.toLowerCase() !== 'tr'" 
-                        class="text-[10px] font-mono font-medium px-1.5 py-0.5 rounded bg-emerald-950/80 text-emerald-300 border border-emerald-700/50 shrink-0"
-                        title="Orijinal Dil: {{ v.orijinalDil | uppercase }} (Damıtılmış özet Türkçeye çevrildi)">
-                    🌐 {{ v.orijinalDil | uppercase }} ➔ TR
+                        class="text-[10px] font-mono font-medium px-1.5 py-0.5 rounded border shrink-0"
+                        [ngClass]="v.ceviriHazirMi ? 'bg-emerald-950/80 text-emerald-300 border-emerald-700/50' : 'bg-slate-800 text-slate-300 border-slate-600/70'"
+                        [title]="v.ceviriHazirMi ? 'Orijinal Dil: ' + (v.orijinalDil | uppercase) + ' (Türkçe çeviri hazır)' : 'Orijinal Dil: ' + (v.orijinalDil | uppercase) + ' (Çevrilmedi)'">
+                    🌐 {{ v.orijinalDil | uppercase }}<ng-container *ngIf="v.ceviriHazirMi"> ➔ TR</ng-container>
                   </span>
 
                   <!-- Uzaktan Kaynak Platform Rozeti -->
@@ -247,6 +258,20 @@
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                 </svg>
                 <span>Metin & Özet</span>
+              </button>
+
+              <button
+                *ngIf="isItemCompleted(v) && isForeignSource(v)"
+                (click)="v.ceviriHazirMi ? openKaynakDetayModal(v, 'cevirisi') : translateSingleItem(v, false, $event)"
+                [disabled]="isTranslatingItem(v)"
+                [title]="v.ceviriHazirMi ? 'Türkçe çeviriyi görüntüle' : 'Bu kaynağın ham metnini Türkçeye çevir (orijinal RAG indeksi korunur)'"
+                class="px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                [ngClass]="v.ceviriHazirMi
+                  ? 'bg-emerald-950/60 text-emerald-300 border-emerald-600/50 hover:bg-emerald-900/70'
+                  : 'bg-sky-600/20 text-sky-300 border-sky-500/35 hover:bg-sky-600/30 hover:text-white'"
+              >
+                <span>{{ v.ceviriHazirMi ? '✅' : '🌐' }}</span>
+                <span>{{ isTranslatingItem(v) ? 'Alınıyor...' : (v.ceviriHazirMi ? 'Çeviri' : 'Çevir') }}</span>
               </button>
 
               <button 
@@ -386,18 +411,77 @@
 
         <!-- 2. AKILLI PLANLAYICI FORMU -->
         <form *ngIf="selectedMode === 'planner'" (ngSubmit)="planSeries()" class="space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-slate-700/60">
+            <span class="text-[11px] text-slate-400">Dışarıdan uzun prompt getirdiyseniz tek tıkla alanlara ayırabilirsiniz.</span>
+            <button
+              type="button"
+              (click)="splitPromptIntoFields()"
+              [disabled]="isSplittingPrompt || isPlanningSeries"
+              class="px-2.5 py-1 rounded-md bg-purple-500/20 hover:bg-purple-500/35 text-purple-200 border border-purple-500/40 text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer flex items-center gap-1"
+            >
+              <span *ngIf="isSplittingPrompt" class="animate-spin h-3 w-3 border-2 border-purple-200 border-t-transparent rounded-full"></span>
+              <span>{{ isSplittingPrompt ? 'Ayrıştırılıyor...' : '✨ Promptu Alanlara Ayır' }}</span>
+            </button>
+          </div>
+
+          <div *ngIf="showRawPromptSplitter" class="p-3 rounded-lg bg-slate-900/90 border border-purple-500/40 space-y-2">
+            <label class="block text-xs font-semibold text-purple-200">Ham Promptu Buraya Yapıştırın</label>
+            <textarea
+              [(ngModel)]="rawPromptToSplit"
+              name="rawPromptToSplit"
+              rows="5"
+              placeholder="Başka bir yapay zekâdan aldığınız uzun promptu buraya yapıştırıp aşağıdaki butona basın..."
+              class="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white text-xs focus:ring-2 focus:ring-purple-500 placeholder:text-slate-500"
+            ></textarea>
+            <div class="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                (click)="showRawPromptSplitter = false"
+                class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs cursor-pointer"
+              >
+                Vazgeç
+              </button>
+              <button
+                type="button"
+                (click)="splitPromptIntoFields()"
+                [disabled]="isSplittingPrompt || !rawPromptToSplit.trim()"
+                class="px-3 py-1 rounded bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+              >
+                {{ isSplittingPrompt ? 'Ayrıştırılıyor...' : '✨ Ayır ve Kutulara Yerleştir' }}
+              </button>
+            </div>
+          </div>
+
+          <div *ngIf="splitPromptInfo" class="p-2.5 rounded-lg bg-emerald-950/40 border border-emerald-500/40 text-xs text-emerald-300">
+            ✓ {{ splitPromptInfo }}
+          </div>
+
           <div>
-            <label class="block text-sm font-medium text-slate-300 mb-1">Odak Konu (Opsiyonel)</label>
+            <label class="block text-sm font-medium text-slate-300 mb-1">Ana Konu / Seri Başlığı (Opsiyonel)</label>
             <input 
               type="text"
               [(ngModel)]="seriesOdak" 
               name="odak"
-              placeholder="Örn: MVC Mimarisi, Temel Prensipler"
+              placeholder="Örn: Adl-i İlahi (İlahi Adalet)"
               class="w-full px-4 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white focus:ring-2 focus:ring-purple-500 text-sm"
             />
           </div>
+
+          <div>
+            <label class="block text-sm font-medium text-slate-300 mb-1">Araştırma & Planlama Brifi (Opsiyonel)</label>
+            <textarea
+              [(ngModel)]="seriesPlanlamaBrifi"
+              name="planlamaBrifi"
+              rows="6"
+              placeholder="Serinin ana eksenlerini, hangi kaynak ve düşünürlere ağırlık verileceğini, dinler/felsefeler arası karşılaştırma kurgusunu ve savunulacak ana tezi buraya detaylıca yazabilirsiniz..."
+              class="w-full px-3.5 py-2.5 bg-slate-900 border border-slate-700 rounded-lg text-white focus:ring-2 focus:ring-purple-500 text-xs leading-relaxed placeholder:text-slate-500"
+            ></textarea>
+            <p class="text-[11px] text-slate-400 mt-1">
+              Yapısal kurallar planlayıcıya aktarılır; içindeki düşünür ve kavramlardan RAG araması için otomatik temiz sorgular üretilir.
+            </p>
+          </div>
           
-          <div class="grid grid-cols-2 gap-4">
+          <div class="grid grid-cols-1 gap-3">
             <div>
               <label class="block text-sm font-medium text-slate-300 mb-1">Hedef Kitle</label>
               <select [(ngModel)]="seriesHedefKitle" name="hedefKitle" class="w-full px-4 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-sm">
@@ -407,14 +491,14 @@
               </select>
             </div>
             <div>
-              <label class="block text-sm font-medium text-slate-300 mb-1">Ek Ton Talimatı (Opsiyonel)</label>
-              <input 
-                type="text"
-                [(ngModel)]="seriesEkTon" 
+              <label class="block text-sm font-medium text-slate-300 mb-1">Ek Ton ve Üslup Talimatı (Opsiyonel)</label>
+              <textarea
+                [(ngModel)]="seriesEkTon"
                 name="ekTon"
-                placeholder="Örn: Eğlenceli ve dinamik"
-                class="w-full px-4 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white focus:ring-2 focus:ring-purple-500 text-sm"
-              />
+                rows="2"
+                placeholder="Örn: Vaaz değil entelektüel belgesel/video-essay dili, steelman adalet, düşünürleri diyalog halinde konuştur"
+                class="w-full px-3.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white focus:ring-2 focus:ring-purple-500 text-xs placeholder:text-slate-500"
+              ></textarea>
             </div>
           </div>
 
@@ -720,9 +804,22 @@
 
         <!-- Boş Metin Durumu -->
         <ng-template #emptyTextTpl>
-          <div class="text-center py-12 text-slate-500 text-sm">
+          <div class="text-center py-12 text-slate-500 text-sm space-y-3">
             <p>Bu sekmede görüntülenecek metin bulunamadı.</p>
-            <p class="text-xs text-slate-600 mt-1">İşlem henüz devam ediyor veya bu kaynak için ilgili aşama tamamlanmamış olabilir.</p>
+            <p *ngIf="kaynakActiveTab !== 'cevirisi'" class="text-xs text-slate-600">İşlem henüz devam ediyor veya bu kaynak için ilgili aşama tamamlanmamış olabilir.</p>
+            <ng-container *ngIf="kaynakActiveTab === 'cevirisi' && kaynakDetay">
+              <p class="text-xs text-slate-400">
+                Kaynak <strong class="text-indigo-300">Ham Kaynak</strong> modunda indekslendiği için otomatik çeviri yapılmamıştır. İsterseniz şimdi ham metni Türkçeye çevirebilirsiniz (RAG indeksi orijinal metinle kalır).
+              </p>
+              <button
+                type="button"
+                (click)="translateSingleItem(kaynakDetay, false)"
+                [disabled]="isTranslatingItem(kaynakDetay)"
+                class="px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-600/25 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-600/35 hover:text-white transition-colors inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50">
+                <span>🌐</span>
+                <span>{{ isTranslatingItem(kaynakDetay) ? 'Çeviri Sıraya Alınıyor...' : 'Ham Metni Şimdi Türkçeye Çevir' }}</span>
+              </button>
+            </ng-container>
           </div>
         </ng-template>
       </div>
