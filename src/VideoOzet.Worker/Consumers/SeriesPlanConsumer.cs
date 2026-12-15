@@ -32,6 +32,7 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
     private readonly ISourceTopicMapper _topicMapper;
     private readonly ISourceContextBuilder? _sourceContextBuilder;
     private readonly IPlanningBriefAssistantService? _planningBriefAssistant;
+    private readonly ISeriesPlannerProgressTracker? _progressTracker;
     private readonly ILogService _logService;
     private readonly ILogger<SeriesPlanConsumer> _logger;
 
@@ -42,7 +43,8 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
         ILogService logService,
         ILogger<SeriesPlanConsumer> logger,
         ISourceContextBuilder? sourceContextBuilder = null,
-        IPlanningBriefAssistantService? planningBriefAssistant = null)
+        IPlanningBriefAssistantService? planningBriefAssistant = null,
+        ISeriesPlannerProgressTracker? progressTracker = null)
     {
         _dbContext = dbContext;
         _synthesisProvider = synthesisProvider;
@@ -51,6 +53,7 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
         _logger = logger;
         _sourceContextBuilder = sourceContextBuilder;
         _planningBriefAssistant = planningBriefAssistant;
+        _progressTracker = progressTracker;
     }
 
     public async Task Consume(ConsumeContext<SeriesPlanRequestedEvent> context)
@@ -126,18 +129,56 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
             await _dbContext.SaveChangesAsync(context.CancellationToken);
             activePlanId = seriPlani.Id;
 
+            if (_progressTracker != null)
+            {
+                await _progressTracker.UpdateAsync(
+                    request.Id,
+                    s =>
+                    {
+                        s.StageKey = "SeriHaritasi";
+                        s.StageLabel = "Seri Haritası & Kaynak Dağıtımı";
+                        s.Status = "Isleniyor";
+                        s.OverallPercent = Math.Max(s.OverallPercent, 75);
+                        s.LastError = null;
+                        s.CurrentItemTitle = $"Plan v{seriPlani.PlanNo}";
+                        s.CurrentItemType = "Plan";
+                        s.CurrentSubStep = null;
+                        s.TotalSubSteps = null;
+                        s.Message = "Akıllı seri haritası ve kaynak atamaları oluşturuluyor...";
+                    },
+                    logLevel: "info",
+                    logMessage: $"Plan v{seriPlani.PlanNo} için seri haritası ve kaynak dağıtımı başladı.",
+                    ct: context.CancellationToken);
+            }
+
             await context.Publish(new PipelineProgressEvent
             {
+                ContentRequestId = request.Id,
                 VideoId = Guid.Empty,
                 EgitimId = message.EgitimId,
-                Asama = "SeriPlani",
-                Durum = "Basladi",
+                Asama = "SeriHaritasi",
+                Durum = "Isleniyor",
+                Yuzde = 75,
                 Mesaj = "Akıllı seri haritası ve kaynak atamaları oluşturuluyor..."
             }, context.CancellationToken);
 
             // Yapılandırılmış Kaynak Kartları (%100 kaynak görünürlüğü; boş dönerse BuildTopicDigestAsync fallback)
             var structuredCards = await _topicMapper.GetStructuredSourceCardsAsync(message.EgitimId, context.CancellationToken);
             bool isLargeCourse = structuredCards != null && structuredCards.Count > 25;
+            if (isLargeCourse && _progressTracker != null)
+            {
+                await _progressTracker.UpdateAsync(
+                    request.Id,
+                    s =>
+                    {
+                        s.StageKey = "SeriHaritasi";
+                        s.StageLabel = "Seri Haritası & Kaynak Dağıtımı";
+                        s.TotalSources = Math.Max(s.TotalSources, structuredCards!.Count);
+                        s.ProcessedSources = Math.Max(s.ProcessedSources, structuredCards!.Count);
+                        s.Message = $"Büyük eğitim kataloğu ({structuredCards.Count} kaynak) için ana bölüm haritası oluşturuluyor...";
+                    },
+                    ct: context.CancellationToken);
+            }
             string structuredSourcesStr;
             if (structuredCards != null && structuredCards.Count > 0)
             {
@@ -500,6 +541,25 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
 
             if (_planningBriefAssistant != null)
             {
+                if (_progressTracker != null)
+                {
+                    await _progressTracker.UpdateAsync(
+                        request.Id,
+                        s =>
+                        {
+                            s.StageKey = "UretimOnerisi";
+                            s.StageLabel = "Video Üretim Direktifi Önerisi";
+                            s.OverallPercent = 96;
+                            s.CurrentSubStep = null;
+                            s.TotalSubSteps = null;
+                            s.CurrentItemTitle = $"Plan v{seriPlani.PlanNo}";
+                            s.Message = "Bölümler için önerilen video üretim promptu hazırlanıyor...";
+                        },
+                        logLevel: "info",
+                        logMessage: "Bölümler için AI video üretim direktifi önerisi hazırlanıyor...",
+                        ct: context.CancellationToken);
+                }
+
                 try
                 {
                     seriPlani.OnerilenUretimTalimati = await _planningBriefAssistant.SuggestEpisodeProductionDirectiveAsync(
@@ -529,12 +589,36 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
 
             await _dbContext.SaveChangesAsync(context.CancellationToken);
 
+            if (_progressTracker != null)
+            {
+                await _progressTracker.UpdateAsync(
+                    request.Id,
+                    s =>
+                    {
+                        s.StageKey = "Tamamlandi";
+                        s.StageLabel = "Plan Hazır";
+                        s.Status = "Tamamlandi";
+                        s.OverallPercent = 100;
+                        s.CurrentSubStep = null;
+                        s.TotalSubSteps = null;
+                        s.CurrentItemTitle = string.Empty;
+                        s.CurrentItemType = string.Empty;
+                        s.LastError = null;
+                        s.Message = $"Plan v{seriPlani.PlanNo} hazır ({seriPlani.VideoSayisi} bölüm), kullanıcı onayı bekleniyor.";
+                    },
+                    logLevel: "success",
+                    logMessage: $"Plan v{seriPlani.PlanNo} başarıyla oluşturuldu ({seriPlani.VideoSayisi} bölüm).",
+                    ct: context.CancellationToken);
+            }
+
             await context.Publish(new PipelineProgressEvent
             {
+                ContentRequestId = request.Id,
                 VideoId = Guid.Empty,
                 EgitimId = message.EgitimId,
-                Asama = "SeriPlani",
+                Asama = "Tamamlandi",
                 Durum = "OnayBekliyor",
+                Yuzde = 100,
                 Mesaj = $"Plan oluşturuldu ({seriPlani.VideoSayisi} bölüm), kullanıcı onayı bekleniyor."
             }, context.CancellationToken);
 
@@ -548,6 +632,11 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
         catch (Exception ex)
         {
             _logger.LogError(ex, "SeriesPlanConsumer hata fırlattı: {Message}", ex.Message);
+
+            if (_progressTracker != null)
+            {
+                await _progressTracker.RecordErrorAsync(request.Id, "SeriHaritasi", ex.Message, CancellationToken.None);
+            }
 
             await ConsumerFailureGuard.TryPersistFailureStateAsync(_dbContext, _logger, async (db, ct) =>
             {
@@ -1540,9 +1629,11 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
             return;
 
         var ct = context.CancellationToken;
+        var contentRequestId = context.Message.ContentRequestId;
         var egitimId = context.Message.EgitimId;
         var cardsById = cards.ToDictionary(c => c.KaynakId);
         const int batchSize = 4;
+        int totalBatches = (int)Math.Ceiling(episodes.Count / (double)batchSize);
 
         for (int start = 0; start < episodes.Count; start += batchSize)
         {
@@ -1551,16 +1642,43 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
             var batch = episodes.GetRange(start, count);
             int startNo = start + 1;
             int endNo = start + count;
+            int batchIndex = (start / batchSize) + 1;
+            int batchPct = 85 + (int)Math.Round(10.0 * (batchIndex - 1) / Math.Max(1, totalBatches));
+            var batchMsg = $"Bölüm {startNo}–{endNo} / {episodes.Count} sahne kırılımları oluşturuluyor (Grup {batchIndex}/{totalBatches})...";
+
+            if (_progressTracker != null)
+            {
+                await _progressTracker.UpdateAsync(
+                    contentRequestId,
+                    s =>
+                    {
+                        s.StageKey = "SahneIskeleti";
+                        s.StageLabel = "Sahne İskeleti Zenginleştirme";
+                        s.OverallPercent = batchPct;
+                        s.CurrentItemTitle = $"Bölüm {startNo}–{endNo}";
+                        s.CurrentItemType = "Sahne";
+                        s.CurrentSubStep = batchIndex;
+                        s.TotalSubSteps = totalBatches;
+                        s.Message = batchMsg;
+                    },
+                    logLevel: "info",
+                    logMessage: batchMsg,
+                    ct: ct);
+            }
 
             try
             {
                 await context.Publish(new PipelineProgressEvent
                 {
+                    ContentRequestId = contentRequestId,
                     VideoId = Guid.Empty,
                     EgitimId = egitimId,
-                    Asama = "SeriPlani",
+                    Asama = "SahneIskeleti",
                     Durum = "Isleniyor",
-                    Mesaj = $"Bölüm {startNo}–{endNo} / {episodes.Count} sahne kırılımları oluşturuluyor..."
+                    Yuzde = batchPct,
+                    MevcutAdim = batchIndex,
+                    ToplamAdim = totalBatches,
+                    Mesaj = batchMsg
                 }, ct);
             }
             catch { }
@@ -1678,6 +1796,15 @@ public class SeriesPlanConsumer : IConsumer<SeriesPlanRequestedEvent>
             catch (Exception batchEx)
             {
                 _logger.LogWarning(batchEx, "Bölüm {Start}..{End} sahne zenginleştirme partisi başarısız oldu; deterministik sahne iskeleti kullanılıyor.", startNo, endNo);
+                if (_progressTracker != null)
+                {
+                    await _progressTracker.UpdateAsync(
+                        contentRequestId,
+                        s => s.LastWarning = $"Bölüm {startNo}–{endNo} sahne detayları yedek iskeletle tamamlandı ({batchEx.Message})",
+                        logLevel: "warning",
+                        logMessage: $"Bölüm {startNo}–{endNo} sahne detayları kısmi yedek iskelet ile oluşturuldu.",
+                        ct: CancellationToken.None);
+                }
             }
 
             foreach (var ep in batch)

@@ -293,7 +293,7 @@ public class AiProviderSettingsService : IAiProviderSettingsService
     {
         var sw = Stopwatch.StartNew();
         using var client = _httpFactory.CreateClient();
-        client.Timeout = TimeSpan.FromSeconds(10);
+        client.Timeout = TimeSpan.FromSeconds(20);
 
         try
         {
@@ -382,30 +382,68 @@ public class AiProviderSettingsService : IAiProviderSettingsService
                     };
                 }
 
-                var url = $"{settings.AntigravityProxyUrl.TrimEnd('/')}/models";
-                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                var proxyBaseUrl = settings.AntigravityProxyUrl.TrimEnd('/');
+                var modelsUrl = $"{proxyBaseUrl}/models";
+                using var req = new HttpRequestMessage(HttpMethod.Get, modelsUrl);
                 if (!string.IsNullOrWhiteSpace(settings.AntigravityProxyKey))
                 {
                     req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.AntigravityProxyKey.Trim());
                 }
 
                 var res = await client.SendAsync(req, ct);
-                sw.Stop();
-
-                if (res.IsSuccessStatusCode)
+                if (!res.IsSuccessStatusCode)
                 {
+                    sw.Stop();
                     return new TestConnectionResultDto
                     {
-                        Success = true,
-                        Message = $"Yerel / Özel Proxy bağlantısı aktif! Seçili model: {settings.AntigravityProxyModel}",
+                        Success = false,
+                        Message = $"Proxy sunucusu hata döndürdü: HTTP {(int)res.StatusCode}",
                         LatencyMs = sw.ElapsedMilliseconds
                     };
                 }
 
+                // Seçili model gerçekten yanıt verebiliyor mu? (/models 200 dönse bile model 503/429 verebiliyor)
+                var effectiveModel = settings.GetEffectiveVideoPlanModel();
+                if (string.IsNullOrWhiteSpace(effectiveModel))
+                    effectiveModel = settings.AntigravityProxyModel;
+
+                var chatUrl = $"{proxyBaseUrl}/chat/completions";
+                var payload = JsonSerializer.Serialize(new
+                {
+                    model = effectiveModel,
+                    messages = new[] { new { role = "user", content = "OK" } },
+                    max_tokens = 8
+                });
+
+                using var chatReq = new HttpRequestMessage(HttpMethod.Post, chatUrl);
+                if (!string.IsNullOrWhiteSpace(settings.AntigravityProxyKey))
+                {
+                    chatReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.AntigravityProxyKey.Trim());
+                }
+                chatReq.Content = new StringContent(payload, System.Text.Encoding.UTF8, "application/json");
+
+                var chatRes = await client.SendAsync(chatReq, ct);
+                sw.Stop();
+
+                if (chatRes.IsSuccessStatusCode)
+                {
+                    return new TestConnectionResultDto
+                    {
+                        Success = true,
+                        Message = $"Yerel / Özel Proxy ve seçili model ({effectiveModel}) aktif ve yanıt veriyor!",
+                        LatencyMs = sw.ElapsedMilliseconds
+                    };
+                }
+
+                var chatErrBody = (await chatRes.Content.ReadAsStringAsync(ct))?.Trim() ?? string.Empty;
+                if (chatErrBody.Length > 160)
+                    chatErrBody = chatErrBody[..160] + "...";
+                var detailSuffix = string.IsNullOrWhiteSpace(chatErrBody) ? string.Empty : $" Detay: {chatErrBody}";
+
                 return new TestConnectionResultDto
                 {
                     Success = false,
-                    Message = $"Proxy sunucusu hata döndürdü: HTTP {(int)res.StatusCode}",
+                    Message = $"Proxy açık ancak seçili model '{effectiveModel}' şu an yanıt vermiyor (HTTP {(int)chatRes.StatusCode}). Farklı bir model seçin veya Antigravity Manager hesabını/kotasını kontrol edin.{detailSuffix}",
                     LatencyMs = sw.ElapsedMilliseconds
                 };
             }
@@ -462,10 +500,14 @@ public class AiProviderSettingsService : IAiProviderSettingsService
                                 var id = item.TryGetProperty("id", out var idProp) ? idProp.GetString() : null;
                                 if (!string.IsNullOrWhiteSpace(id))
                                 {
+                                    var displayName = item.TryGetProperty("display_name", out var dnProp) ? dnProp.GetString() : null;
+                                    var friendlyName = !string.IsNullOrWhiteSpace(displayName)
+                                        ? $"{displayName.Trim()} [{id}]"
+                                        : $"{id} (Antigravity Proxy)";
                                     proxyModels.Add(new ModelOptionDto
                                     {
                                         Id = id,
-                                        Name = $"{id} (Antigravity Proxy)",
+                                        Name = friendlyName,
                                         Category = "Antigravity Proxy",
                                         Description = "Yerel Antigravity AI Proxy modeli"
                                     });

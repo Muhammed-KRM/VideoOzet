@@ -20,4 +20,13 @@ public interface ISourceTopicMapper
     /// </summary>
     Task<IReadOnlyList<CourseSourceCardDto>> GetStructuredSourceCardsAsync(Guid egitimId, CancellationToken ct = default)
         => Task.FromResult<IReadOnlyList<CourseSourceCardDto>>(Array.Empty<CourseSourceCardDto>());
+
+    /// <summary>
+    /// Eğitimdeki tüm kaynakların yapılandırılmış konu kartlarını canlı ilerleme geri bildirimiyle döner.
+    /// </summary>
+    Task<IReadOnlyList<CourseSourceCardDto>> GetStructuredSourceCardsAsync(
+        Guid egitimId,
+        Func<SourceTopicExtractionProgress, Task>? onProgress,
+        CancellationToken ct = default)
+        => GetStructuredSourceCardsAsync(egitimId, ct);
 }

@@ -108,7 +108,7 @@ public class SourceTopicMapper : ISourceTopicMapper
                 continue;
             }
 
-            var topics = await GetOrExtractVideoTopicsAsync(video, videoText, existingExtractions, swallowLlmErrors: false, ct);
+            var topics = (await GetOrExtractVideoTopicsAsync(video, videoText, existingExtractions, swallowLlmErrors: false, onChunkProgress: null, ct)).Topics;
             if (topics.Count > 0)
             {
                 var kullanimEtiketi = video.KullanimTuru == KaynakKullanimTuru.SadeceArgumanVeMantik
@@ -130,7 +130,7 @@ public class SourceTopicMapper : ISourceTopicMapper
             if (string.IsNullOrWhiteSpace(docText))
                 continue;
 
-            var topics = await GetOrExtractDocumentTopicsAsync(doc, docText, existingExtractions, swallowLlmErrors: false, ct);
+            var topics = (await GetOrExtractDocumentTopicsAsync(doc, docText, existingExtractions, swallowLlmErrors: false, onChunkProgress: null, ct)).Topics;
             if (topics.Count > 0)
             {
                 var kullanimEtiketi = doc.KullanimTuru == KaynakKullanimTuru.SadeceArgumanVeMantik
@@ -148,7 +148,13 @@ public class SourceTopicMapper : ISourceTopicMapper
         return digestBuilder.ToString();
     }
 
-    public async Task<IReadOnlyList<CourseSourceCardDto>> GetStructuredSourceCardsAsync(Guid egitimId, CancellationToken ct = default)
+    public Task<IReadOnlyList<CourseSourceCardDto>> GetStructuredSourceCardsAsync(Guid egitimId, CancellationToken ct = default)
+        => GetStructuredSourceCardsAsync(egitimId, onProgress: null, ct);
+
+    public async Task<IReadOnlyList<CourseSourceCardDto>> GetStructuredSourceCardsAsync(
+        Guid egitimId,
+        Func<SourceTopicExtractionProgress, Task>? onProgress,
+        CancellationToken ct = default)
     {
         var videolar = await _dbContext.Videolar
             .Include(v => v.Summary)
@@ -187,14 +193,60 @@ public class SourceTopicMapper : ISourceTopicMapper
             .ToListAsync(ct);
 
         var cards = new List<CourseSourceCardDto>(allSourceIds.Count);
+        int videoTotal = videolar.Count;
+        int docTotal = dokumanlar.Count;
+        int totalCount = videoTotal + docTotal;
+        int processedCount = 0;
+        int cachedCount = 0;
+        int extractedCount = 0;
+        int failedCount = 0;
+        int videoDone = 0;
+        int docDone = 0;
+        int consecutiveLlmFailures = 0;
+
+        async Task EmitProgressAsync(
+            string sourceTitle,
+            string sourceType,
+            int? currentChunk = null,
+            int? totalChunks = null,
+            string? warning = null,
+            bool fromCache = false)
+        {
+            if (onProgress == null)
+                return;
+
+            await onProgress(new SourceTopicExtractionProgress
+            {
+                ProcessedCount = processedCount,
+                TotalCount = totalCount,
+                CachedCount = cachedCount,
+                ExtractedCount = extractedCount,
+                FailedCount = failedCount,
+                VideoTotal = videoTotal,
+                VideoDone = videoDone,
+                DocTotal = docTotal,
+                DocDone = docDone,
+                CurrentSourceTitle = sourceTitle,
+                CurrentSourceType = sourceType,
+                CurrentChunk = currentChunk,
+                TotalChunks = totalChunks,
+                WarningMessage = warning,
+                FromCache = fromCache
+            });
+        }
 
         // 1. Tamamlanmış videoları yapılandırılmış kaynak kartına dönüştür
         foreach (var video in videolar)
         {
+            ct.ThrowIfCancellationRequested();
+
             var videoText = BuildVideoExtractionText(video);
             if (IsPlaceholder(videoText) && (video.Transcript == null || IsPlaceholder(video.Transcript.HamMetin)))
             {
                 _logger.LogInformation("Video {Baslik} placeholder içerik nedeniyle yapılandırılmış kart listesinden atlandı.", video.Baslik);
+                processedCount++;
+                videoDone++;
+                await EmitProgressAsync(video.Baslik, "Video", fromCache: true);
                 continue;
             }
 
@@ -203,9 +255,57 @@ public class SourceTopicMapper : ISourceTopicMapper
                 videoText = video.Transcript.HamMetin.Trim();
             }
 
-            var topics = !string.IsNullOrWhiteSpace(videoText)
-                ? await GetOrExtractVideoTopicsAsync(video, videoText, existingExtractions, swallowLlmErrors: true, ct)
-                : new List<ExtractedTopicItem>();
+            var videoHash = !string.IsNullOrWhiteSpace(videoText) ? ComputeHash(videoText) : string.Empty;
+            var isVideoCached = !string.IsNullOrWhiteSpace(videoText) &&
+                                existingExtractions.Any(x =>
+                                    x.KaynakId == video.Id &&
+                                    x.KaynakTuru == "Video" &&
+                                    (x.PromptVersiyonu == CurrentPromptVersion || x.PromptVersiyonu == 1) &&
+                                    x.IcerikHash == videoHash);
+
+            if (!isVideoCached && !string.IsNullOrWhiteSpace(videoText))
+            {
+                await EmitProgressAsync(video.Baslik, "Video", currentChunk: 1, totalChunks: 1, fromCache: false);
+            }
+
+            TopicExtractionAttemptResult extractionResult = !string.IsNullOrWhiteSpace(videoText)
+                ? await GetOrExtractVideoTopicsAsync(
+                    video,
+                    videoText,
+                    existingExtractions,
+                    swallowLlmErrors: true,
+                    onChunkProgress: (chunkNo, chunkCount) => EmitProgressAsync(video.Baslik, "Video", chunkNo, chunkCount, fromCache: false),
+                    ct: ct)
+                : new TopicExtractionAttemptResult(new List<ExtractedTopicItem>(), true, null);
+
+            var topics = extractionResult.Topics;
+            processedCount++;
+            videoDone++;
+
+            if (!string.IsNullOrWhiteSpace(extractionResult.ErrorMessage))
+            {
+                failedCount++;
+                consecutiveLlmFailures++;
+                var shortErr = ShortenErrorMessage(extractionResult.ErrorMessage);
+                var warningMsg = $"Video '{video.Baslik}' analiz edilemedi: {shortErr}";
+                await EmitProgressAsync(video.Baslik, "Video", warning: warningMsg, fromCache: false);
+
+                if (consecutiveLlmFailures >= 4)
+                {
+                    throw new InvalidOperationException(
+                        $"Yapay zeka sağlayıcısı art arda {consecutiveLlmFailures} kaynakta yanıt veremedi (Son hata: {shortErr}). Tamamlanan {cachedCount + extractedCount}/{totalCount} kaynak önbellekte korundu; bağlantı veya model düzeltilince kaldığınız yerden devam edebilirsiniz.");
+                }
+            }
+            else
+            {
+                consecutiveLlmFailures = 0;
+                if (extractionResult.FromCache)
+                    cachedCount++;
+                else
+                    extractedCount++;
+
+                await EmitProgressAsync(video.Baslik, "Video", fromCache: extractionResult.FromCache);
+            }
 
             var dil = ResolveVideoLanguage(video);
             var konularList = FormatTopicsForCard(topics, video.Summary?.KonuBasliklari, videoText, video.Baslik);
@@ -231,10 +331,60 @@ public class SourceTopicMapper : ISourceTopicMapper
         // 2. Tamamlanmış dokümanları tam HamMetin taramasıyla yapılandırılmış kaynak kartına dönüştür
         foreach (var doc in dokumanlar)
         {
+            ct.ThrowIfCancellationRequested();
+
             var docText = BuildDocumentFullExtractionText(doc);
-            var topics = !string.IsNullOrWhiteSpace(docText)
-                ? await GetOrExtractDocumentTopicsAsync(doc, docText, existingExtractions, swallowLlmErrors: true, ct)
-                : new List<ExtractedTopicItem>();
+            var docHash = !string.IsNullOrWhiteSpace(docText) ? ComputeHash(docText) : string.Empty;
+            var isDocCached = !string.IsNullOrWhiteSpace(docText) &&
+                              existingExtractions.Any(x =>
+                                  x.KaynakId == doc.Id &&
+                                  x.KaynakTuru == "Dokuman" &&
+                                  x.PromptVersiyonu == CurrentPromptVersion &&
+                                  x.IcerikHash == docHash);
+
+            if (!isDocCached && !string.IsNullOrWhiteSpace(docText))
+            {
+                await EmitProgressAsync(doc.DosyaAdi, "Dokuman", currentChunk: 1, totalChunks: 1, fromCache: false);
+            }
+
+            TopicExtractionAttemptResult extractionResult = !string.IsNullOrWhiteSpace(docText)
+                ? await GetOrExtractDocumentTopicsAsync(
+                    doc,
+                    docText,
+                    existingExtractions,
+                    swallowLlmErrors: true,
+                    onChunkProgress: (chunkNo, chunkCount) => EmitProgressAsync(doc.DosyaAdi, "Dokuman", chunkNo, chunkCount, fromCache: false),
+                    ct: ct)
+                : new TopicExtractionAttemptResult(new List<ExtractedTopicItem>(), true, null);
+
+            var topics = extractionResult.Topics;
+            processedCount++;
+            docDone++;
+
+            if (!string.IsNullOrWhiteSpace(extractionResult.ErrorMessage))
+            {
+                failedCount++;
+                consecutiveLlmFailures++;
+                var shortErr = ShortenErrorMessage(extractionResult.ErrorMessage);
+                var warningMsg = $"Doküman '{doc.DosyaAdi}' analiz edilemedi: {shortErr}";
+                await EmitProgressAsync(doc.DosyaAdi, "Dokuman", warning: warningMsg, fromCache: false);
+
+                if (consecutiveLlmFailures >= 4)
+                {
+                    throw new InvalidOperationException(
+                        $"Yapay zeka sağlayıcısı art arda {consecutiveLlmFailures} kaynakta yanıt veremedi (Son hata: {shortErr}). Tamamlanan {cachedCount + extractedCount}/{totalCount} kaynak önbellekte korundu; bağlantı veya model düzeltilince kaldığınız yerden devam edebilirsiniz.");
+                }
+            }
+            else
+            {
+                consecutiveLlmFailures = 0;
+                if (extractionResult.FromCache)
+                    cachedCount++;
+                else
+                    extractedCount++;
+
+                await EmitProgressAsync(doc.DosyaAdi, "Dokuman", fromCache: extractionResult.FromCache);
+            }
 
             var dil = ResolveDocumentLanguage(doc);
             var konularList = FormatTopicsForCard(topics, null, docText, doc.DosyaAdi);
@@ -300,11 +450,26 @@ public class SourceTopicMapper : ISourceTopicMapper
         return string.Empty;
     }
 
-    private async Task<List<ExtractedTopicItem>> GetOrExtractVideoTopicsAsync(
+    private readonly record struct TopicExtractionAttemptResult(
+        List<ExtractedTopicItem> Topics,
+        bool FromCache,
+        string? ErrorMessage);
+
+    private static string ShortenErrorMessage(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+            return "Bilinmeyen hata";
+
+        var clean = message.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        return clean.Length > 180 ? clean[..180] + "..." : clean;
+    }
+
+    private async Task<TopicExtractionAttemptResult> GetOrExtractVideoTopicsAsync(
         Video video,
         string videoText,
         List<KaynakKonuCikarimi> existingExtractions,
         bool swallowLlmErrors,
+        Func<int, int, Task>? onChunkProgress,
         CancellationToken ct)
     {
         var hash = ComputeHash(videoText);
@@ -315,28 +480,32 @@ public class SourceTopicMapper : ISourceTopicMapper
             cached.IcerikHash == hash)
         {
             _logger.LogInformation("Video {Baslik} konuları önbellekten alındı.", video.Baslik);
-            return ParseTopics(cached.KonularJson);
+            return new TopicExtractionAttemptResult(ParseTopics(cached.KonularJson), true, null);
         }
 
         try
         {
             _logger.LogInformation("Video {Baslik} için konular LLM ile çıkarılıyor (Map)...", video.Baslik);
-            var topics = await ExtractTopicsFromTextAsync(video.Baslik, videoText, ct);
+            var topics = await ExtractTopicsFromTextAsync(video.Baslik, videoText, onChunkProgress, ct);
             await UpsertTopicCacheAsync(video.Id, "Video", hash, topics, cached, existingExtractions, swallowLlmErrors, ct);
-            return topics;
+            return new TopicExtractionAttemptResult(topics, false, null);
         }
         catch (Exception ex) when (swallowLlmErrors && !ct.IsCancellationRequested && !IsFatalProviderException(ex))
         {
             _logger.LogWarning(ex, "Video {Baslik} için LLM konu çıkarımı başarısız oldu; yedek başlıklarla devam ediliyor.", video.Baslik);
-            return cached != null ? ParseTopics(cached.KonularJson) : new List<ExtractedTopicItem>();
+            return new TopicExtractionAttemptResult(
+                cached != null ? ParseTopics(cached.KonularJson) : new List<ExtractedTopicItem>(),
+                false,
+                ex.Message);
         }
     }
 
-    private async Task<List<ExtractedTopicItem>> GetOrExtractDocumentTopicsAsync(
+    private async Task<TopicExtractionAttemptResult> GetOrExtractDocumentTopicsAsync(
         Dokuman doc,
         string docText,
         List<KaynakKonuCikarimi> existingExtractions,
         bool swallowLlmErrors,
+        Func<int, int, Task>? onChunkProgress,
         CancellationToken ct)
     {
         var hash = ComputeHash(docText);
@@ -349,21 +518,24 @@ public class SourceTopicMapper : ISourceTopicMapper
             cached.IcerikHash == hash)
         {
             _logger.LogInformation("Doküman {DosyaAdi} konuları önbellekten alındı (v{Ver}).", doc.DosyaAdi, cached.PromptVersiyonu);
-            return ParseTopics(cached.KonularJson);
+            return new TopicExtractionAttemptResult(ParseTopics(cached.KonularJson), true, null);
         }
 
         try
         {
             _logger.LogInformation("Doküman {DosyaAdi} için tam metin ({Chars} kr) üzerinden konular çıkarılıyor (Map, Pencere={MaxWords} kelime)...",
                 doc.DosyaAdi, docText.Length, MaxWordsPerChunk);
-            var topics = await ExtractTopicsFromTextAsync(doc.DosyaAdi, docText, ct);
+            var topics = await ExtractTopicsFromTextAsync(doc.DosyaAdi, docText, onChunkProgress, ct);
             await UpsertTopicCacheAsync(doc.Id, "Dokuman", hash, topics, cached, existingExtractions, swallowLlmErrors, ct);
-            return topics;
+            return new TopicExtractionAttemptResult(topics, false, null);
         }
         catch (Exception ex) when (swallowLlmErrors && !ct.IsCancellationRequested && !IsFatalProviderException(ex))
         {
             _logger.LogWarning(ex, "Doküman {DosyaAdi} için LLM konu çıkarımı başarısız oldu; yedek başlıklarla devam ediliyor.", doc.DosyaAdi);
-            return cached != null ? ParseTopics(cached.KonularJson) : new List<ExtractedTopicItem>();
+            return new TopicExtractionAttemptResult(
+                cached != null ? ParseTopics(cached.KonularJson) : new List<ExtractedTopicItem>(),
+                false,
+                ex.Message);
         }
     }
 
@@ -444,7 +616,11 @@ public class SourceTopicMapper : ISourceTopicMapper
         }
     }
 
-    private async Task<List<ExtractedTopicItem>> ExtractTopicsFromTextAsync(string kaynakAdi, string text, CancellationToken ct)
+    private async Task<List<ExtractedTopicItem>> ExtractTopicsFromTextAsync(
+        string kaynakAdi,
+        string text,
+        Func<int, int, Task>? onChunkProgress,
+        CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(text))
             return new List<ExtractedTopicItem>();
@@ -464,6 +640,11 @@ public class SourceTopicMapper : ISourceTopicMapper
             var chunkText = chunks[i];
             if (string.IsNullOrWhiteSpace(chunkText))
                 continue;
+
+            if (onChunkProgress != null)
+            {
+                await onChunkProgress(i + 1, chunks.Count);
+            }
 
             var jsonResponse = await _synthesisProvider.ExtractSourceTopicsAsync(kaynakAdi, chunkText, i + 1, chunks.Count, ct);
             var chunkTopics = ParseTopicsFromLlmResponse(jsonResponse);

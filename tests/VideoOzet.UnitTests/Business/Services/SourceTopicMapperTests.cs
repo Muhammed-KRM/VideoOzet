@@ -6,135 +6,137 @@ using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Moq;
+using VideoOzet.Business.DTOs;
 using VideoOzet.Business.Interfaces;
 using VideoOzet.Business.Services;
 using VideoOzet.Data.Context;
 using VideoOzet.Data.Entities;
+using VideoOzet.Data.Enums;
 using Xunit;
 
 namespace VideoOzet.UnitTests.Business.Services;
 
 public class SourceTopicMapperTests
 {
-    private readonly DbContextOptions<AppDbContext> _dbOptions;
-    private readonly Mock<ISynthesisProvider> _mockSynthesis;
-    private readonly Mock<ITextChunker> _mockChunker;
-    private readonly Mock<ILogger<SourceTopicMapper>> _mockLogger;
-
-    public SourceTopicMapperTests()
+    private static AppDbContext CreateInMemoryDb()
     {
-        _dbOptions = new DbContextOptionsBuilder<AppDbContext>()
-            .UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString())
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
             .Options;
-
-        _mockSynthesis = new Mock<ISynthesisProvider>();
-        _mockChunker = new Mock<ITextChunker>();
-        _mockLogger = new Mock<ILogger<SourceTopicMapper>>();
+        return new AppDbContext(options);
     }
 
     [Fact]
-    public async Task BuildTopicDigestAsync_WhenNoSources_ReturnsEmptyDigest()
+    public async Task GetStructuredSourceCardsAsync_ShouldReportProgress_ForCachedAndNewlyExtractedSources()
     {
-        using var db = new AppDbContext(_dbOptions);
+        using var db = CreateInMemoryDb();
         var egitimId = Guid.NewGuid();
+        var video1Id = Guid.NewGuid();
+        var video2Id = Guid.NewGuid();
 
-        var mapper = new SourceTopicMapper(db, _mockSynthesis.Object, _mockChunker.Object, _mockLogger.Object);
-        var result = await mapper.BuildTopicDigestAsync(egitimId);
-
-        result.Should().BeEmpty();
-        _mockSynthesis.Verify(s => s.ExtractSourceTopicsAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
-    }
-
-    [Fact]
-    public async Task BuildTopicDigestAsync_WhenVideoNotCached_CallsSynthesisAndPersistsExtraction()
-    {
-        using var db = new AppDbContext(_dbOptions);
-        var egitimId = Guid.NewGuid();
-        var videoId = Guid.NewGuid();
-
-        db.Videolar.Add(new Video
-        {
-            Id = videoId,
-            EgitimId = egitimId,
-            Baslik = "Giriş ve Mimari",
-            Sira = 1,
-            Summary = new VideoSummary
+        db.Egitimler.Add(new Egitim { Id = egitimId, Ad = "Test Eğitim" });
+        db.Videolar.AddRange(
+            new Video
             {
-                VideoId = videoId,
-                OzetMetni = "Bu videoda mikroservis mimarisinin temelleri anlatılmıştır.",
-                KonuBasliklari = "[\"Giriş\", \"Monolit vs Mikroservis\"]"
-            }
-        });
+                Id = video1Id,
+                EgitimId = egitimId,
+                Baslik = "Video 1",
+                Sira = 1,
+                IslemDurumu = VideoIslemDurumu.Tamamlandi,
+                Transcript = new VideoTranscript { VideoId = video1Id, HamMetin = "Adalet ve mizan üzerine kapsamlı bir ders içeriği." }
+            },
+            new Video
+            {
+                Id = video2Id,
+                EgitimId = egitimId,
+                Baslik = "Video 2",
+                Sira = 2,
+                IslemDurumu = VideoIslemDurumu.Tamamlandi,
+                Transcript = new VideoTranscript { VideoId = video2Id, HamMetin = "Karma ve özgür irade karşılaştırması ders notları." }
+            });
         await db.SaveChangesAsync();
 
-        var simulatedTopicsJson = "[{\"baslik\":\"Mikroservis Mimarisi\",\"aciklama\":\"Temel prensipler\",\"tahmini_sure_dk\":15}]";
-        _mockChunker.Setup(c => c.ChunkText(It.IsAny<string>(), It.IsAny<int>()))
-            .Returns(new List<string> { "Bu videoda mikroservis mimarisinin temelleri anlatılmıştır." });
+        var mockChunker = new Mock<ITextChunker>();
+        mockChunker.Setup(c => c.ChunkText(It.IsAny<string>(), It.IsAny<int>()))
+            .Returns((string t, int _) => new List<string> { t });
 
-        _mockSynthesis.Setup(s => s.ExtractSourceTopicsAsync(
-                It.IsAny<string>(),
-                It.IsAny<string>(),
-                It.IsAny<int>(),
-                It.IsAny<int>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(simulatedTopicsJson);
+        var mockProvider = new Mock<ISynthesisProvider>();
+        mockProvider.Setup(p => p.ExtractSourceTopicsAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("[{\"Baslik\":\"Ana Kavram\",\"Aciklama\":\"Örnek açıklama\",\"TahminiSureDk\":5}]");
 
-        var mapper = new SourceTopicMapper(db, _mockSynthesis.Object, _mockChunker.Object, _mockLogger.Object);
-        var digest = await mapper.BuildTopicDigestAsync(egitimId);
+        var mapper = new SourceTopicMapper(db, mockProvider.Object, mockChunker.Object, new Mock<ILogger<SourceTopicMapper>>().Object);
 
-        digest.Should().Contain("[VİDEO: Giriş ve Mimari");
-        digest.Should().Contain("Mikroservis Mimarisi: Temel prensipler (~15 dk)");
+        var snapshots = new List<SourceTopicExtractionProgress>();
+        var cards = await mapper.GetStructuredSourceCardsAsync(egitimId, p =>
+        {
+            snapshots.Add(p);
+            return Task.CompletedTask;
+        });
 
-        var saved = await db.KaynakKonuCikarimlari.FirstOrDefaultAsync(k => k.KaynakId == videoId);
-        saved.Should().NotBeNull();
-        saved!.IcerikHash.Should().NotBeNullOrWhiteSpace();
-        saved.KonularJson.Should().Contain("Mikroservis Mimarisi");
+        cards.Should().HaveCount(2);
+        snapshots.Should().Contain(p => p.ProcessedCount == 1 && p.TotalCount == 2 && p.ExtractedCount == 1);
+        snapshots.Should().Contain(p => p.ProcessedCount == 2 && p.TotalCount == 2 && p.ExtractedCount == 2);
+
+        // İkinci çağrıda önbellekten hızlı yüklenmeli
+        var secondSnapshots = new List<SourceTopicExtractionProgress>();
+        await mapper.GetStructuredSourceCardsAsync(egitimId, p =>
+        {
+            secondSnapshots.Add(p);
+            return Task.CompletedTask;
+        });
+
+        secondSnapshots.Should().Contain(p => p.ProcessedCount == 2 && p.CachedCount == 2 && p.FromCache);
+        mockProvider.Verify(
+            p => p.ExtractSourceTopicsAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            Times.Exactly(2));
     }
 
     [Fact]
-    public async Task BuildTopicDigestAsync_WhenCachedWithSameHash_UsesCacheWithoutCallingSynthesis()
+    public async Task GetStructuredSourceCardsAsync_ShouldTripCircuitBreaker_AfterFourConsecutiveLlmFailures()
     {
-        using var db = new AppDbContext(_dbOptions);
+        using var db = CreateInMemoryDb();
         var egitimId = Guid.NewGuid();
-        var videoId = Guid.NewGuid();
+        db.Egitimler.Add(new Egitim { Id = egitimId, Ad = "Hata Test Eğitim" });
 
-        var summaryText = "Bu videoda Docker kullanımı anlatılmaktadır.";
-        var headersText = "[\"Docker Kurulumu\"]";
-        var fullSourceText = summaryText + "\nKonu Başlıkları:\n" + headersText;
-
-        using var sha256 = System.Security.Cryptography.SHA256.Create();
-        var hashBytes = sha256.ComputeHash(System.Text.Encoding.UTF8.GetBytes(fullSourceText));
-        var expectedHash = Convert.ToHexString(hashBytes).ToLowerInvariant();
-
-        db.Videolar.Add(new Video
+        for (int i = 1; i <= 5; i++)
         {
-            Id = videoId,
-            EgitimId = egitimId,
-            Baslik = "Docker Temelleri",
-            Sira = 1,
-            Summary = new VideoSummary
+            var vid = Guid.NewGuid();
+            db.Videolar.Add(new Video
             {
-                VideoId = videoId,
-                OzetMetni = summaryText,
-                KonuBasliklari = headersText
-            }
-        });
-
-        db.KaynakKonuCikarimlari.Add(new KaynakKonuCikarimi
-        {
-            KaynakId = videoId,
-            KaynakTuru = "Video",
-            PromptVersiyonu = 1,
-            IcerikHash = expectedHash,
-            KonularJson = "[{\"baslik\":\"Önbellekten Gelen Konu\",\"aciklama\":\"Açıklama\",\"tahmini_sure_dk\":10}]"
-        });
+                Id = vid,
+                EgitimId = egitimId,
+                Baslik = $"Video {i}",
+                Sira = i,
+                IslemDurumu = VideoIslemDurumu.Tamamlandi,
+                Transcript = new VideoTranscript { VideoId = vid, HamMetin = $"Örnek ders içeriği {i} için uzun metin." }
+            });
+        }
         await db.SaveChangesAsync();
 
-        var mapper = new SourceTopicMapper(db, _mockSynthesis.Object, _mockChunker.Object, _mockLogger.Object);
-        var digest = await mapper.BuildTopicDigestAsync(egitimId);
+        var mockChunker = new Mock<ITextChunker>();
+        mockChunker.Setup(c => c.ChunkText(It.IsAny<string>(), It.IsAny<int>()))
+            .Returns((string t, int _) => new List<string> { t });
 
-        digest.Should().Contain("Önbellekten Gelen Konu");
-        _mockSynthesis.Verify(s => s.ExtractSourceTopicsAsync(
-            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
+        var mockProvider = new Mock<ISynthesisProvider>();
+        mockProvider.Setup(p => p.ExtractSourceTopicsAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("HTTP 503 Service Unavailable"));
+
+        var mapper = new SourceTopicMapper(db, mockProvider.Object, mockChunker.Object, new Mock<ILogger<SourceTopicMapper>>().Object);
+
+        var warnings = new List<string>();
+        Func<Task> act = () => mapper.GetStructuredSourceCardsAsync(egitimId, p =>
+        {
+            if (!string.IsNullOrWhiteSpace(p.WarningMessage))
+                warnings.Add(p.WarningMessage);
+            return Task.CompletedTask;
+        });
+
+        await act.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*art arda 4 kaynakta yanıt veremedi*");
+
+        warnings.Should().HaveCount(4);
+        mockProvider.Verify(
+            p => p.ExtractSourceTopicsAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            Times.Exactly(4));
     }
 }

@@ -200,12 +200,28 @@
         </div>
 
         <ng-template #analizYok>
-          <div class="flex flex-col items-center py-6 text-center">
-            <div *ngIf="!hasError" class="animate-spin h-8 w-8 border-2 border-indigo-500 border-t-transparent rounded-full mb-3"></div>
-            <p class="text-sm font-medium" [ngClass]="hasError ? 'text-rose-300' : 'text-slate-300'">{{ hasError ? 'İçerik analizi tamamlanamadı' : 'İçerik analizi yapılıyor...' }}</p>
-            <p class="text-xs text-slate-500 mt-1">{{ hasError ? 'Yeni Taslak İste ile tekrar deneyebilirsiniz' : 'Videolar ve belgeler taranıyor' }}</p>
-            <button *ngIf="!hasError" type="button" (click)="cancelProcess()" [disabled]="isCancelling" class="mt-3 px-3 py-1.5 bg-rose-600/20 hover:bg-rose-600/35 text-rose-300 border border-rose-500/40 rounded-lg text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer">
-              {{ isCancelling ? 'Durduruluyor...' : '⏹ İşlemi Durdur' }}
+          <div class="flex flex-col items-center py-5 text-center space-y-2.5">
+            <div *ngIf="!hasError" class="animate-spin h-8 w-8 border-2 border-indigo-500 border-t-transparent rounded-full"></div>
+            <p class="text-sm font-semibold" [ngClass]="isPaused ? 'text-amber-300' : (hasError ? 'text-rose-300' : 'text-slate-200')">
+              {{ isPaused ? 'Güvenle duraklatıldı' : (hasError ? 'İçerik analizi tamamlanamadı' : (liveProgress?.stageLabel || 'İçerik analizi yapılıyor...')) }}
+            </p>
+            <div *ngIf="liveProgress && liveProgress.totalSources > 0" class="w-full px-2 space-y-1.5">
+              <div class="flex items-center justify-between text-[11px] text-slate-400">
+                <span>{{ liveProgress.processedSources }} / {{ liveProgress.totalSources }} kaynak</span>
+                <span class="font-mono text-indigo-300">%{{ progressPercent }}</span>
+              </div>
+              <div class="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden border border-slate-700/60">
+                <div class="h-full bg-indigo-500 transition-all duration-500" [style.width.%]="progressPercent"></div>
+              </div>
+            </div>
+            <p class="text-[11px] text-slate-400 leading-snug">
+              {{ hasError ? 'Tamamlanan kaynaklar önbellekte güvende. Devam edebilirsiniz.' : (liveProgress?.message || 'Videolar ve belgeler taranıyor') }}
+            </p>
+            <button *ngIf="!hasError" type="button" (click)="cancelProcess()" [disabled]="isCancelling" class="mt-1 px-3 py-1.5 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/40 rounded-lg text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer">
+              {{ isCancelling ? 'Duraklatılıyor...' : '⏸ Güvenli Duraklat' }}
+            </button>
+            <button *ngIf="hasError" type="button" (click)="resumeProcess()" [disabled]="isDrafting" class="mt-1 px-3 py-1.5 bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-200 border border-emerald-500/40 rounded-lg text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer">
+              {{ isDrafting ? 'Başlatılıyor...' : '▶ Kaldığı Yerden Devam Et' }}
             </button>
           </div>
         </ng-template>
@@ -393,24 +409,195 @@
     <!-- Sağ Kolon: Series Map (Harita) -->
     <div class="lg:col-span-3">
       <div class="bg-slate-800 rounded-xl p-1 border border-slate-700/50 shadow-xl h-[calc(100vh-12rem)] min-h-[650px] flex flex-col">
-        <!-- Hata durumu -->
-        <div *ngIf="hasError" class="flex-1 flex flex-col items-center justify-center text-center px-6">
-          <div class="w-16 h-16 bg-rose-500/20 rounded-full flex items-center justify-center mb-4 text-rose-400 text-3xl">!</div>
-          <p class="text-rose-300 text-lg font-semibold">Plan oluşturulurken hata oluştu</p>
-          <p class="text-slate-400 text-sm mt-2 max-w-md">Yapay zeka yanıtı kesintiye uğradı veya bağlantı hatası oluştu. Önceki plan versiyonlarınız tamamen güvendedir; üstteki versiyon sekmelerinden eski planınıza geçebilir veya yeni taslağı tekrar deneyebilirsiniz.</p>
-          <button (click)="requestNewDraft(tumPlanlar.length > 1)" [disabled]="isDrafting" class="mt-4 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-sm font-semibold rounded-lg shadow-lg transition-all cursor-pointer">
-            {{ isDrafting ? 'Yeniden Başlatılıyor...' : 'Plan Üretimini Tekrar Dene' }}
-          </button>
+        <!-- Hata / Güvenli Duraklatma durumu -->
+        <div *ngIf="hasError" class="flex-1 flex flex-col items-center justify-center text-center px-6 py-8 overflow-y-auto">
+          <div class="w-16 h-16 rounded-full flex items-center justify-center mb-4 text-3xl"
+               [ngClass]="isPaused ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'bg-rose-500/20 text-rose-400 border border-rose-500/40'">
+            {{ isPaused ? '⏸' : '!' }}
+          </div>
+          <p class="text-lg font-semibold" [ngClass]="isPaused ? 'text-amber-300' : 'text-rose-300'">
+            {{ isPaused ? 'İşlem Güvenle Duraklatıldı' : 'Plan oluşturulurken hata oluştu' }}
+          </p>
+          <p class="text-slate-300 text-sm mt-2 max-w-xl leading-relaxed" *ngIf="!lastErrorMessage">
+            {{ isPaused
+              ? 'İşlem isteğiniz üzerine durduruldu. Şu ana kadar taranan kaynak kartları ve önceki plan versiyonlarınız tamamen güvendedir.'
+              : 'Yapay zeka yanıtı kesintiye uğradı veya bağlantı hatası oluştu. Tamamlanan kaynaklar ve önceki planlarınız güvendedir.' }}
+          </p>
+
+          <!-- Tam Hata / Proxy Nedeni Kutusu -->
+          <div *ngIf="lastErrorMessage" class="mt-4 w-full max-w-2xl p-4 rounded-xl bg-rose-950/40 border border-rose-500/40 text-left space-y-1">
+            <div class="text-[11px] font-bold uppercase tracking-wider text-rose-300">Tespit Edilen Hata Detayı</div>
+            <p class="text-xs text-rose-100 whitespace-pre-wrap leading-relaxed">{{ lastErrorMessage }}</p>
+          </div>
+
+          <!-- Önbellekte Korunan Kaynak Rozeti -->
+          <div *ngIf="liveProgress && liveProgress.totalSources > 0" class="mt-4 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-950/40 border border-emerald-500/40 text-xs text-emerald-200 font-medium">
+            <span>✓</span>
+            <span>
+              <b>{{ cachedSafeCount }} / {{ liveProgress.totalSources }}</b> kaynak önbellekte güvende (devam ettiğinizde tekrar işlenmeyecek)
+            </span>
+          </div>
+
+          <!-- Son Uyarı / Son İşlemler Özeti -->
+          <div *ngIf="liveProgress?.recentEvents?.length" class="mt-4 w-full max-w-2xl bg-slate-900/90 border border-slate-700/70 rounded-xl p-3 text-left">
+            <div class="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-2">Son Aktiviteler</div>
+            <div class="max-h-32 overflow-y-auto space-y-1.5 pr-1">
+              <div *ngFor="let ev of liveProgress.recentEvents" class="text-[11px] flex items-start gap-2">
+                <span class="font-mono text-slate-500 shrink-0">{{ ev.timestampUtc | date:'HH:mm:ss' }}</span>
+                <span [ngClass]="{
+                  'text-rose-300': ev.level === 'error',
+                  'text-amber-300': ev.level === 'warning',
+                  'text-emerald-300': ev.level === 'success',
+                  'text-slate-300': ev.level === 'info'
+                }">{{ ev.message }}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <button (click)="resumeProcess()" [disabled]="isDrafting" class="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-semibold rounded-lg shadow-lg shadow-emerald-600/20 transition-all cursor-pointer flex items-center gap-2">
+              <span>▶</span>
+              <span>{{ isDrafting ? 'Yeniden Başlatılıyor...' : 'Kaldığı Yerden Devam Et' }}</span>
+            </button>
+          </div>
         </div>
 
-        <!-- Plan üretiliyor -->
-        <div *ngIf="!hasError && (isPlanGenerating || !data.konuAnalizi || data.konuAnalizi.durum !== 'Tamamlandi')" class="flex-1 flex flex-col items-center justify-center">
-          <div class="w-16 h-16 border-4 border-slate-700 border-t-indigo-500 rounded-full animate-spin mb-4"></div>
-          <p class="text-slate-200 text-lg font-medium">{{ currentStatusMessage || (data.konuAnalizi?.durum === 'Tamamlandi' ? 'AI Video Serisini Planlıyor...' : 'Eğitim kaynakları analiz ediliyor...') }}</p>
-          <p class="text-slate-400 text-sm mt-2">Bu işlem kaynak sayısına göre birkaç dakika sürebilir. Sayfa otomatik güncellenir.</p>
-          <button type="button" (click)="cancelProcess()" [disabled]="isCancelling" class="mt-5 px-4 py-2 bg-rose-600/25 hover:bg-rose-600/40 text-rose-200 border border-rose-500/50 rounded-lg text-sm font-semibold transition-all disabled:opacity-50 flex items-center gap-2 cursor-pointer">
-            <span>⏹</span> {{ isCancelling ? 'Durduruluyor...' : 'İşlemi Durdur' }}
-          </button>
+        <!-- Plan üretiliyor: Zengin Canlı İlerleme Kokpiti -->
+        <div *ngIf="!hasError && (isPlanGenerating || !data.konuAnalizi || data.konuAnalizi.durum !== 'Tamamlandi')" class="flex-1 flex flex-col justify-between p-5 sm:p-7 overflow-y-auto gap-5">
+          <div class="max-w-3xl w-full mx-auto space-y-5 my-auto">
+            <!-- Üst Başlık & Genel Yüzde -->
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div class="flex items-center gap-3">
+                <div class="w-10 h-10 border-4 border-slate-700 border-t-indigo-500 rounded-full animate-spin shrink-0"></div>
+                <div>
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-500/40">
+                      {{ liveProgress?.stageLabel || (data.konuAnalizi?.durum === 'Tamamlandi' ? 'Seri Haritası' : 'Kaynaklar Taranıyor') }}
+                    </span>
+                    <span class="text-xs font-mono text-slate-400">Geçen: {{ elapsedTimeText }}</span>
+                    <span *ngIf="estimatedRemainingText" class="text-xs font-mono text-emerald-300">Kalan: {{ estimatedRemainingText }}</span>
+                  </div>
+                  <h2 class="text-base sm:text-lg font-semibold text-white mt-1">
+                    {{ liveProgress?.message || currentStatusMessage || (data.konuAnalizi?.durum === 'Tamamlandi' ? 'AI Video Serisini Planlıyor...' : 'Eğitim kaynakları analiz ediliyor...') }}
+                  </h2>
+                </div>
+              </div>
+              <div class="text-right shrink-0">
+                <div class="text-2xl font-extrabold font-mono text-indigo-300">%{{ progressPercent }}</div>
+                <div class="text-[11px] text-slate-400">Genel İlerleme</div>
+              </div>
+            </div>
+
+            <!-- Genel İlerleme Çubuğu -->
+            <div class="w-full h-3 bg-slate-900 rounded-full overflow-hidden border border-slate-700/80 shadow-inner">
+              <div class="h-full bg-gradient-to-r from-indigo-600 via-purple-500 to-emerald-400 transition-all duration-500 rounded-full" [style.width.%]="progressPercent"></div>
+            </div>
+
+            <!-- 5 Aşamalı Süreç Adımları -->
+            <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              <div *ngFor="let step of pipelineSteps"
+                   class="px-2.5 py-2 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 transition-all"
+                   [ngClass]="{
+                     'bg-emerald-950/40 border-emerald-500/40 text-emerald-300': step.state === 'done',
+                     'bg-indigo-950/60 border-indigo-400 text-white shadow-sm shadow-indigo-500/20': step.state === 'active',
+                     'bg-amber-950/40 border-amber-500/40 text-amber-300': step.state === 'paused',
+                     'bg-rose-950/40 border-rose-500/40 text-rose-300': step.state === 'error',
+                     'bg-slate-900/60 border-slate-700/60 text-slate-500': step.state === 'pending'
+                   }">
+                <span *ngIf="step.state === 'done'">✓</span>
+                <span *ngIf="step.state === 'active'" class="inline-block w-2.5 h-2.5 rounded-full border-2 border-indigo-300 border-t-transparent animate-spin shrink-0"></span>
+                <span *ngIf="step.state === 'pending'">○</span>
+                <span *ngIf="step.state === 'paused'">⏸</span>
+                <span *ngIf="step.state === 'error'">!</span>
+                <span class="truncate" [title]="step.label">{{ step.label }}</span>
+              </div>
+            </div>
+
+            <!-- Kaynak Sayaç Şeridi -->
+            <div *ngIf="liveProgress && liveProgress.totalSources > 0" class="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+              <div class="bg-slate-900/90 border border-slate-700/70 rounded-xl p-3">
+                <div class="text-[11px] text-slate-400">Toplam Kaynak</div>
+                <div class="text-base font-bold text-white font-mono mt-0.5">{{ liveProgress.processedSources }} / {{ liveProgress.totalSources }}</div>
+              </div>
+              <div class="bg-slate-900/90 border border-slate-700/70 rounded-xl p-3">
+                <div class="text-[11px] text-slate-400">Videolar</div>
+                <div class="text-base font-bold text-indigo-300 font-mono mt-0.5">{{ liveProgress.videoDone }} / {{ liveProgress.videoTotal }}</div>
+              </div>
+              <div class="bg-slate-900/90 border border-slate-700/70 rounded-xl p-3">
+                <div class="text-[11px] text-slate-400">Dokümanlar</div>
+                <div class="text-base font-bold text-purple-300 font-mono mt-0.5">{{ liveProgress.docDone }} / {{ liveProgress.docTotal }}</div>
+              </div>
+              <div class="bg-slate-900/90 border border-slate-700/70 rounded-xl p-3">
+                <div class="text-[11px] text-slate-400">Önbellek / Yeni</div>
+                <div class="text-base font-bold text-emerald-300 font-mono mt-0.5">{{ liveProgress.cachedSources }} / {{ liveProgress.newlyExtractedSources }}</div>
+              </div>
+              <div class="bg-slate-900/90 border rounded-xl p-3" [ngClass]="liveProgress.failedSources > 0 ? 'border-rose-500/50 bg-rose-950/30' : 'border-slate-700/70'">
+                <div class="text-[11px]" [ngClass]="liveProgress.failedSources > 0 ? 'text-rose-300' : 'text-slate-400'">Uyarı / Hata</div>
+                <div class="text-base font-bold font-mono mt-0.5" [ngClass]="liveProgress.failedSources > 0 ? 'text-rose-300' : 'text-slate-300'">{{ liveProgress.failedSources }}</div>
+              </div>
+            </div>
+
+            <!-- Aktif İşlenen Dosya + Kalp Atışı -->
+            <div class="bg-slate-900/90 border border-slate-700/80 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="text-[11px] text-slate-400 font-semibold uppercase tracking-wider">Şu An İşleniyor</div>
+                <div class="text-xs sm:text-sm text-slate-100 font-medium truncate mt-0.5" [title]="liveProgress?.currentItemTitle">
+                  <span *ngIf="liveProgress?.currentItemType" class="px-1.5 py-0.5 rounded bg-slate-800 text-indigo-300 text-[10px] mr-1.5">{{ liveProgress.currentItemType }}</span>
+                  <span>{{ liveProgress?.currentItemTitle || 'Model yanıtı ve katalog hazırlanıyor...' }}</span>
+                  <span *ngIf="liveProgress?.totalSubSteps && liveProgress.totalSubSteps > 1" class="ml-2 text-xs text-purple-300 font-mono">
+                    ({{ liveProgress.stageKey === 'SahneIskeleti' ? 'Grup' : 'Pencere' }} {{ liveProgress.currentSubStep }}/{{ liveProgress.totalSubSteps }})
+                  </span>
+                </div>
+              </div>
+              <div class="shrink-0 text-right">
+                <span *ngIf="secondsSinceLastUpdate !== null"
+                      class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono border"
+                      [ngClass]="isWaitingForLlm ? 'bg-amber-950/50 border-amber-500/40 text-amber-300' : 'bg-slate-800 border-slate-700 text-slate-300'">
+                  <span class="w-1.5 h-1.5 rounded-full" [ngClass]="isWaitingForLlm ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'"></span>
+                  {{ isWaitingForLlm ? 'Model yanıtı bekleniyor (' + secondsSinceLastUpdate + ' sn)' : 'Son aktivite: ' + secondsSinceLastUpdate + ' sn önce' }}
+                </span>
+              </div>
+            </div>
+
+            <!-- Canlı Uyarı Kutusu (Ör. geçici 503 veya yedek sahne iskeleti) -->
+            <div *ngIf="lastWarningMessage" class="p-3.5 rounded-xl bg-amber-950/40 border border-amber-500/40 flex items-start gap-2.5">
+              <span class="text-amber-300 text-sm shrink-0">⚠️</span>
+              <div class="text-xs text-amber-200 leading-relaxed">
+                <span class="font-bold block text-amber-300">Canlı Uyarı</span>
+                {{ lastWarningMessage }}
+              </div>
+            </div>
+
+            <!-- Son İşlemler Akışı -->
+            <div class="bg-slate-900/90 border border-slate-700/70 rounded-xl overflow-hidden">
+              <button type="button" (click)="showActivityLog = !showActivityLog" class="w-full px-3.5 py-2 flex items-center justify-between text-xs font-semibold text-slate-300 hover:bg-slate-800/70 cursor-pointer">
+                <span>📋 Canlı İşlem Günlüğü ({{ liveProgress?.recentEvents?.length || 0 }})</span>
+                <span class="text-[11px] text-slate-400">{{ showActivityLog ? 'Gizle ▲' : 'Göster ▼' }}</span>
+              </button>
+              <div *ngIf="showActivityLog" class="px-3.5 pb-3 max-h-36 overflow-y-auto space-y-1.5 border-t border-slate-800 pt-2">
+                <p *ngIf="!liveProgress?.recentEvents?.length" class="text-[11px] text-slate-500">İşlem olayları burada canlı listelenir...</p>
+                <div *ngFor="let ev of liveProgress?.recentEvents" class="text-[11px] flex items-start gap-2">
+                  <span class="font-mono text-slate-500 shrink-0">{{ ev.timestampUtc | date:'HH:mm:ss' }}</span>
+                  <span [ngClass]="{
+                    'text-rose-300': ev.level === 'error',
+                    'text-amber-300': ev.level === 'warning',
+                    'text-emerald-300': ev.level === 'success',
+                    'text-slate-300': ev.level === 'info'
+                  }">{{ ev.message }}</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Alt Bilgi + Güvenli Duraklatma -->
+            <div class="flex flex-col sm:flex-row items-center justify-between gap-3 pt-1">
+              <p class="text-xs text-slate-400">
+                Tamamlanan her kaynak anında önbelleğe kaydedilir; duraklatsanız da kaldığı yerden devam edebilirsiniz.
+              </p>
+              <button type="button" (click)="cancelProcess()" [disabled]="isCancelling" class="px-4 py-2 bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-500/50 rounded-lg text-xs sm:text-sm font-semibold transition-all disabled:opacity-50 flex items-center gap-2 shrink-0 cursor-pointer">
+                <span>⏸</span> {{ isCancelling ? 'Duraklatılıyor...' : 'Güvenli Duraklat (Biten Kaynaklar Korunur)' }}
+              </button>
+            </div>
+          </div>
         </div>
 
         <!-- Plan hazır -->

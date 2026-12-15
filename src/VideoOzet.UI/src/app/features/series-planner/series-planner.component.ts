@@ -35,7 +35,11 @@ export class SeriesPlannerComponent implements OnInit, OnDestroy {
     'İslam düşüncesi ve modern algoritmik kuşatma dengesi bölümlere nasıl dağıtıldı?'
   ];
   pollInterval: any;
+  clockInterval: any;
+  clockNowMs: number = Date.now();
   currentStatusMessage: string = '';
+  signalRErrorMessage: string = '';
+  showActivityLog = true;
 
   // Eğitimdeki tüm kaynaklar (API'den veya fallback olarak eğitim uçlarından)
   egitimKaynaklari: CourseSourceCardDto[] = [];
@@ -140,8 +144,11 @@ export class SeriesPlannerComponent implements OnInit, OnDestroy {
 
     this.subs.push(
       this.signalRService.contentError$.subscribe((data: any) => {
-        if (data && data.contentRequestId === this.contentRequestId) {
+        if (data && (!data.contentRequestId || data.contentRequestId === this.contentRequestId)) {
           console.warn('SignalR içerik hatası:', data.hataMesaji);
+          if (data.hataMesaji) {
+            this.signalRErrorMessage = data.hataMesaji;
+          }
           this.loadData();
         }
       })
@@ -150,6 +157,7 @@ export class SeriesPlannerComponent implements OnInit, OnDestroy {
 
   ngOnDestroy() {
     this.stopPolling();
+    this.stopClock();
     this.subs.forEach(s => s.unsubscribe());
     this.subs = [];
   }
@@ -178,10 +186,16 @@ export class SeriesPlannerComponent implements OnInit, OnDestroy {
         this.parseAnalysisAndPlanLists();
         this.syncEgitimKaynaklari();
 
+        if (res?.canliIlerleme?.lastError) {
+          this.signalRErrorMessage = '';
+        }
+
         if (this.isStillProcessing()) {
           if (!this.isPolling) this.startPolling();
+          this.startClock();
         } else {
           this.stopPolling();
+          this.stopClock();
           this.isDrafting = false;
         }
       },
@@ -391,6 +405,10 @@ export class SeriesPlannerComponent implements OnInit, OnDestroy {
       return true;
     }
 
+    if (this.liveProgress?.status === 'Duraklatildi' || d.guncelPlan?.durum === 'Iptal') {
+      return false;
+    }
+
     const analiz = d.konuAnalizi;
     if (!analiz) {
       return d.durum !== 'Hata';
@@ -404,9 +422,9 @@ export class SeriesPlannerComponent implements OnInit, OnDestroy {
 
     const plan = d.guncelPlan;
     if (!plan) {
-      return analiz.durum !== 'Hata';
+      return d.durum !== 'Hata' && analiz.durum !== 'Hata';
     }
-    if (plan.durum === 'Hata') {
+    if (plan.durum === 'Hata' || plan.durum === 'Iptal') {
       return false;
     }
 
@@ -430,12 +448,16 @@ export class SeriesPlannerComponent implements OnInit, OnDestroy {
     if (!d) return true;
     if (this.isDrafting) return true;
 
-    if (!d.konuAnalizi || d.konuAnalizi.durum === 'Isleniyor' || d.konuAnalizi.durum === 'Bekliyor') {
-      return true;
+    if (this.liveProgress?.status === 'Duraklatildi' || d.guncelPlan?.durum === 'Iptal') {
+      return false;
     }
 
-    if (d.durum === 'Hata' || d.konuAnalizi.durum === 'Hata' || d.guncelPlan?.durum === 'Hata') {
+    if (d.durum === 'Hata' || d.konuAnalizi?.durum === 'Hata' || d.guncelPlan?.durum === 'Hata') {
       return false;
+    }
+
+    if (!d.konuAnalizi || d.konuAnalizi.durum === 'Isleniyor' || d.konuAnalizi.durum === 'Bekliyor') {
+      return true;
     }
 
     return !d.guncelPlan || d.guncelPlan.durum === 'Olusturuluyor' || d.guncelPlan.durum === 'Taslak' || (d.guncelPlan.seriBolumler?.length ?? 0) === 0;
@@ -445,7 +467,7 @@ export class SeriesPlannerComponent implements OnInit, OnDestroy {
     const d = this.data;
     if (!d) return false;
 
-    if (d.guncelPlan && (d.guncelPlan.seriBolumler?.length ?? 0) > 0) {
+    if (d.guncelPlan && (d.guncelPlan.seriBolumler?.length ?? 0) > 0 && d.guncelPlan.durum !== 'Hata' && d.guncelPlan.durum !== 'Iptal') {
       return false;
     }
 
@@ -453,7 +475,123 @@ export class SeriesPlannerComponent implements OnInit, OnDestroy {
       return false;
     }
 
-    return d.durum === 'Hata' || d.konuAnalizi?.durum === 'Hata' || d.guncelPlan?.durum === 'Hata';
+    return d.durum === 'Hata' ||
+           d.konuAnalizi?.durum === 'Hata' ||
+           d.guncelPlan?.durum === 'Hata' ||
+           d.guncelPlan?.durum === 'Iptal' ||
+           this.liveProgress?.status === 'Duraklatildi' ||
+           this.liveProgress?.status === 'Hata';
+  }
+
+  get liveProgress(): any {
+    return this.data?.canliIlerleme || null;
+  }
+
+  get isPaused(): boolean {
+    return this.liveProgress?.status === 'Duraklatildi' || this.data?.guncelPlan?.durum === 'Iptal';
+  }
+
+  get lastErrorMessage(): string {
+    return String(this.liveProgress?.lastError || this.signalRErrorMessage || '').trim();
+  }
+
+  get lastWarningMessage(): string {
+    return String(this.liveProgress?.lastWarning || '').trim();
+  }
+
+  get progressPercent(): number {
+    const p = Number(this.liveProgress?.overallPercent ?? 0);
+    return Math.max(0, Math.min(100, isNaN(p) ? 0 : p));
+  }
+
+  get pipelineSteps(): Array<{ key: string; label: string; state: 'done' | 'active' | 'error' | 'paused' | 'pending' }> {
+    const ordered = [
+      { key: 'KaynakTarama', label: '1. Kaynak Tarama' },
+      { key: 'KonuAnalizi', label: '2. Konu Analizi' },
+      { key: 'SeriHaritasi', label: '3. Seri Haritası' },
+      { key: 'SahneIskeleti', label: '4. Sahne Kırılımı' },
+      { key: 'UretimOnerisi', label: '5. Üretim Direktifi' }
+    ];
+
+    const lp = this.liveProgress;
+    const currentKey = lp?.stageKey || (this.data?.konuAnalizi?.durum === 'Tamamlandi' ? 'SeriHaritasi' : 'KaynakTarama');
+    const isCompleted = currentKey === 'Tamamlandi' || lp?.status === 'Tamamlandi';
+    const isError = !this.isPaused && (this.hasError || lp?.status === 'Hata');
+
+    let inferredActiveIdx = ordered.findIndex(s => s.key === currentKey);
+    if (inferredActiveIdx < 0) {
+      if (this.data?.konuAnalizi?.durum === 'Tamamlandi') inferredActiveIdx = 2;
+      else inferredActiveIdx = 0;
+    }
+
+    return ordered.map((s, idx) => {
+      if (isCompleted) {
+        return { ...s, state: 'done' as const };
+      }
+      if (idx < inferredActiveIdx) {
+        return { ...s, state: 'done' as const };
+      }
+      if (idx === inferredActiveIdx) {
+        if (this.isPaused) return { ...s, state: 'paused' as const };
+        if (isError) return { ...s, state: 'error' as const };
+        return { ...s, state: 'active' as const };
+      }
+      return { ...s, state: 'pending' as const };
+    });
+  }
+
+  get secondsSinceLastUpdate(): number | null {
+    const raw = this.liveProgress?.updatedAtUtc;
+    if (!raw) return null;
+    const t = new Date(raw).getTime();
+    if (isNaN(t)) return null;
+    return Math.max(0, Math.floor((this.clockNowMs - t) / 1000));
+  }
+
+  get isWaitingForLlm(): boolean {
+    const sec = this.secondsSinceLastUpdate;
+    return this.isStillProcessing() && sec !== null && sec >= 35;
+  }
+
+  get elapsedTimeText(): string {
+    const raw = this.liveProgress?.startedAtUtc;
+    if (!raw) return '0 sn';
+    const startMs = new Date(raw).getTime();
+    if (isNaN(startMs)) return '0 sn';
+    const totalSec = Math.max(0, Math.floor((this.clockNowMs - startMs) / 1000));
+    return this.formatDurationSeconds(totalSec);
+  }
+
+  get estimatedRemainingText(): string {
+    const lp = this.liveProgress;
+    if (!lp || !this.isStillProcessing()) return '';
+    if (lp.stageKey !== 'KaynakTarama') return 'Son aşamalarda (~1-3 dk)';
+
+    const total = Number(lp.totalSources ?? 0);
+    const processed = Number(lp.processedSources ?? 0);
+    const newlyExtracted = Number(lp.newlyExtractedSources ?? 0);
+    const remaining = total - processed;
+    if (total <= 0 || remaining <= 0) return 'Senteze geçiliyor...';
+    if (newlyExtracted < 2 || !lp.startedAtUtc) return 'Hız hesaplanıyor...';
+
+    const elapsedSec = Math.max(1, (this.clockNowMs - new Date(lp.startedAtUtc).getTime()) / 1000);
+    const secPerNewSource = elapsedSec / newlyExtracted;
+    const estRemainingSec = Math.round(secPerNewSource * remaining);
+    return '~' + this.formatDurationSeconds(estRemainingSec);
+  }
+
+  get cachedSafeCount(): number {
+    return Number(this.liveProgress?.processedSources ?? 0);
+  }
+
+  private formatDurationSeconds(totalSec: number): string {
+    if (totalSec < 60) return `${totalSec} sn`;
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    if (mins < 60) return secs > 0 ? `${mins} dk ${secs} sn` : `${mins} dk`;
+    const hours = Math.floor(mins / 60);
+    const remMins = mins % 60;
+    return `${hours} sa ${remMins} dk`;
   }
 
   get canApprove(): boolean {
@@ -502,7 +640,7 @@ export class SeriesPlannerComponent implements OnInit, OnDestroy {
     this.isPolling = true;
     this.pollInterval = setInterval(() => {
       this.loadData();
-    }, 4000);
+    }, 3000);
   }
 
   stopPolling() {
@@ -513,9 +651,24 @@ export class SeriesPlannerComponent implements OnInit, OnDestroy {
     }
   }
 
+  private startClock() {
+    if (this.clockInterval) return;
+    this.clockNowMs = Date.now();
+    this.clockInterval = setInterval(() => {
+      this.clockNowMs = Date.now();
+    }, 1000);
+  }
+
+  private stopClock() {
+    if (this.clockInterval) {
+      clearInterval(this.clockInterval);
+      this.clockInterval = null;
+    }
+  }
+
   cancelProcess() {
     if (!this.contentRequestId || this.isCancelling) return;
-    if (!confirm('Devam eden işlemi durdurmak istediğinize emin misiniz?')) return;
+    if (!confirm('İşlemi güvenle duraklatmak istiyor musunuz? Şu ana kadar taranan tüm kaynaklar önbellekte korunur ve istediğiniz zaman kaldığınız yerden devam edebilirsiniz.')) return;
 
     this.isCancelling = true;
     this.apiService.cancelSeriesProcess(this.contentRequestId).subscribe({
@@ -524,15 +677,22 @@ export class SeriesPlannerComponent implements OnInit, OnDestroy {
         this.isDrafting = false;
         this.isApproving = false;
         this.stopPolling();
-        this.currentStatusMessage = 'İşlem kullanıcı tarafından durduruldu.';
+        this.stopClock();
+        this.currentStatusMessage = 'İşlem güvenle duraklatıldı. Tamamlanan kaynaklar önbellekte korundu.';
         this.loadData();
       },
       error: (err) => {
-        console.error('İşlem durdurma hatası', err);
+        console.error('İşlem duraklatma hatası', err);
         this.isCancelling = false;
-        alert('İşlem durdurulamadı: ' + (err.error?.mesaj || err.message));
+        alert('İşlem duraklatılamadı: ' + (err.error?.mesaj || err.message));
       }
     });
+  }
+
+  resumeProcess() {
+    this.signalRErrorMessage = '';
+    this.currentStatusMessage = 'Önbellekteki kaynaklar korunarak kaldığı yerden devam ediliyor...';
+    this.requestNewDraft(this.tumPlanlar.length > 1);
   }
 
   requestNewDraft(isNewVersionFromApproved = false) {

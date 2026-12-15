@@ -28,6 +28,7 @@ public class SeriesController : ControllerBase
     private readonly IQualityCheckService? _qcService;
     private readonly ISynthesisProvider? _synthesisProvider;
     private readonly IPlanningBriefAssistantService? _planningBriefAssistant;
+    private readonly ISeriesPlannerProgressTracker? _progressTracker;
 
     public SeriesController(
         AppDbContext dbContext,
@@ -36,7 +37,8 @@ public class SeriesController : ControllerBase
         ISourceContextBuilder? sourceContextBuilder = null,
         IQualityCheckService? qcService = null,
         ISynthesisProvider? synthesisProvider = null,
-        IPlanningBriefAssistantService? planningBriefAssistant = null)
+        IPlanningBriefAssistantService? planningBriefAssistant = null,
+        ISeriesPlannerProgressTracker? progressTracker = null)
     {
         _dbContext = dbContext;
         _publishEndpoint = publishEndpoint;
@@ -45,6 +47,7 @@ public class SeriesController : ControllerBase
         _qcService = qcService;
         _synthesisProvider = synthesisProvider;
         _planningBriefAssistant = planningBriefAssistant;
+        _progressTracker = progressTracker;
     }
 
     /// <summary>
@@ -115,6 +118,7 @@ public class SeriesController : ControllerBase
         }).ToList();
 
         var egitimKaynaklari = await LoadCourseSourceCardsAsync(request.EgitimId, ct);
+        var canliIlerleme = await BuildLiveProgressAsync(request, currentPlan, ct);
 
         return Ok(new
         {
@@ -127,6 +131,7 @@ public class SeriesController : ControllerBase
             Durum = request.Durum.ToString(),
             TumPlanlar = tumPlanlar,
             EgitimKaynaklari = egitimKaynaklari,
+            CanliIlerleme = canliIlerleme,
             KonuAnalizi = request.KonuAnalizi == null ? null : new
             {
                 request.KonuAnalizi.Id,
@@ -192,13 +197,36 @@ public class SeriesController : ControllerBase
         if (request == null)
             return NotFound(new { Mesaj = "İçerik talebi bulunamadı." });
 
+        // Durdurulmuş veya hata almış bir isteği kaldığı yerden devam ettirirken durumu Bekliyor'a çek
+        if (request.Durum == ContentRequestDurumu.Hata)
+        {
+            request.Durum = ContentRequestDurumu.Bekliyor;
+        }
+
         // Eğer konu analizi henüz tamamlanmamış veya hataya düşmüşse, konu analizinden itibaren yeniden başlat
         if (request.KonuAnalizi == null || request.KonuAnalizi.Durum != AnalizDurumu.Tamamlandi)
         {
             if (request.KonuAnalizi != null)
             {
                 request.KonuAnalizi.Durum = AnalizDurumu.Isleniyor;
-                await _dbContext.SaveChangesAsync();
+            }
+            await _dbContext.SaveChangesAsync();
+
+            if (_progressTracker != null)
+            {
+                await _progressTracker.UpdateAsync(
+                    request.Id,
+                    s =>
+                    {
+                        s.StageKey = "KaynakTarama";
+                        s.StageLabel = "Kaynaklar Taranıyor";
+                        s.Status = "Isleniyor";
+                        s.LastError = null;
+                        s.LastWarning = null;
+                        s.Message = "Önbellekteki tamamlanan kaynaklar korunarak kaldığı yerden devam ediliyor...";
+                    },
+                    logLevel: "info",
+                    logMessage: "İşlem kaldığı yerden yeniden başlatıldı (önbellek korunuyor).");
             }
 
             await _publishEndpoint.Publish(new TopicAnalysisRequestedEvent
@@ -207,8 +235,10 @@ public class SeriesController : ControllerBase
                 EgitimId = request.EgitimId
             });
 
-            return Accepted(new { Mesaj = "Konu analizi ve seri planı yeniden oluşturuluyor." });
+            return Accepted(new { Mesaj = "Konu analizi ve seri planı kaldığı yerden yeniden başlatılıyor." });
         }
+
+        await _dbContext.SaveChangesAsync();
 
         var currentPlan = request.SeriPlanlari.OrderByDescending(x => x.PlanNo).FirstOrDefault();
         if (currentPlan == null)
@@ -265,6 +295,24 @@ public class SeriesController : ControllerBase
             };
             _dbContext.SeriPlanlari.Add(nextPlan);
             await _dbContext.SaveChangesAsync();
+        }
+
+        if (_progressTracker != null)
+        {
+            await _progressTracker.UpdateAsync(
+                request.Id,
+                s =>
+                {
+                    s.StageKey = "SeriHaritasi";
+                    s.StageLabel = "Seri Haritası & Kaynak Dağıtımı";
+                    s.Status = "Isleniyor";
+                    s.LastError = null;
+                    s.LastWarning = null;
+                    s.OverallPercent = Math.Max(s.OverallPercent, 72);
+                    s.Message = "Yeni plan taslağı oluşturuluyor...";
+                },
+                logLevel: "info",
+                logMessage: "Yeni plan taslağı isteği kuyruğa alındı.");
         }
 
         // SeriesPlanConsumer'ı tetikler
@@ -1246,15 +1294,163 @@ public class SeriesController : ControllerBase
 
         await _dbContext.SaveChangesAsync(ct);
 
+        if (_progressTracker != null)
+        {
+            await _progressTracker.RecordPausedAsync(
+                id,
+                "İşlem kullanıcı tarafından güvenle duraklatıldı. Tamamlanan kaynaklar önbellekte korundu; istediğiniz zaman kaldığınız yerden devam edebilirsiniz.",
+                ct);
+        }
+
         await _publishEndpoint.Publish(new PipelineProgressEvent
         {
+            ContentRequestId = id,
             EgitimId = request.EgitimId,
-            Asama = "Iptal",
-            Durum = "Hata",
-            Mesaj = "İşlem kullanıcı tarafından durduruldu."
+            Asama = "Duraklatildi",
+            Durum = "Duraklatildi",
+            Mesaj = "İşlem kullanıcı tarafından güvenle duraklatıldı. Tamamlanan kaynaklar önbellekte korundu."
         }, ct);
 
-        return Ok(new { mesaj = "İşlem durduruldu.", contentRequestId = id });
+        return Ok(new { mesaj = "İşlem güvenle duraklatıldı. Tamamlanan kaynaklar korundu.", contentRequestId = id });
+    }
+
+    private async Task<SeriesPlannerLiveProgressDto> BuildLiveProgressAsync(
+        ContentRequest request,
+        SeriPlani? currentPlan,
+        CancellationToken ct)
+    {
+        var videoIds = await _dbContext.Videolar
+            .AsNoTracking()
+            .Where(v => v.EgitimId == request.EgitimId && v.IslemDurumu != VideoIslemDurumu.Hata)
+            .Select(v => v.Id)
+            .ToListAsync(ct);
+
+        var docIds = await _dbContext.Dokumanlar
+            .AsNoTracking()
+            .Where(d => d.EgitimId == request.EgitimId && d.IslemDurumu != VideoIslemDurumu.Hata)
+            .Select(d => d.Id)
+            .ToListAsync(ct);
+
+        var allIds = videoIds.Concat(docIds).ToList();
+        var extractedIds = allIds.Count > 0
+            ? await _dbContext.KaynakKonuCikarimlari
+                .AsNoTracking()
+                .Where(k => allIds.Contains(k.KaynakId))
+                .Select(k => new { k.KaynakId, k.KaynakTuru })
+                .ToListAsync(ct)
+            : Enumerable.Empty<Guid>().Select(g => new { KaynakId = g, KaynakTuru = string.Empty }).ToList();
+
+        int dbVideoDone = extractedIds.Count(k => string.Equals(k.KaynakTuru, "Video", StringComparison.OrdinalIgnoreCase));
+        int dbDocDone = extractedIds.Count(k => string.Equals(k.KaynakTuru, "Dokuman", StringComparison.OrdinalIgnoreCase));
+        int dbProcessed = dbVideoDone + dbDocDone;
+        int totalSources = videoIds.Count + docIds.Count;
+
+        var live = _progressTracker != null
+            ? await _progressTracker.GetAsync(request.Id, ct)
+            : null;
+
+        live ??= new SeriesPlannerLiveProgressDto
+        {
+            ContentRequestId = request.Id,
+            StartedAtUtc = request.OlusturmaTarihi,
+            UpdatedAtUtc = DateTime.UtcNow
+        };
+
+        live.ContentRequestId = request.Id;
+        live.VideoTotal = videoIds.Count;
+        live.DocTotal = docIds.Count;
+        live.TotalSources = totalSources;
+        live.VideoDone = Math.Max(live.VideoDone, dbVideoDone);
+        live.DocDone = Math.Max(live.DocDone, dbDocDone);
+        live.ProcessedSources = Math.Max(live.ProcessedSources, dbProcessed);
+        live.CachedSources = Math.Max(live.CachedSources, dbProcessed - live.NewlyExtractedSources);
+        live.StartedAtUtc ??= request.OlusturmaTarihi;
+
+        bool anyErrorState = request.Durum == ContentRequestDurumu.Hata ||
+                             request.KonuAnalizi?.Durum == AnalizDurumu.Hata ||
+                             currentPlan?.Durum == SeriPlanDurumu.Hata;
+        bool isPausedState = currentPlan?.Durum == SeriPlanDurumu.Iptal ||
+                             string.Equals(live.Status, "Duraklatildi", StringComparison.OrdinalIgnoreCase);
+
+        if (currentPlan != null &&
+            (currentPlan.Durum == SeriPlanDurumu.OnayBekliyor || currentPlan.Onaylandi) &&
+            currentPlan.SeriBolumler.Count > 0)
+        {
+            live.StageKey = "Tamamlandi";
+            live.StageLabel = "Plan Hazır";
+            live.Status = "Tamamlandi";
+            live.OverallPercent = 100;
+        }
+        else if (isPausedState && request.KonuAnalizi?.Durum != AnalizDurumu.Isleniyor && currentPlan?.Durum != SeriPlanDurumu.Olusturuluyor)
+        {
+            live.StageKey = "Duraklatildi";
+            live.StageLabel = "Güvenle Duraklatıldı";
+            live.Status = "Duraklatildi";
+            if (string.IsNullOrWhiteSpace(live.Message))
+            {
+                live.Message = $"İşlem duraklatıldı. {dbProcessed}/{totalSources} kaynak önbellekte güvende.";
+            }
+        }
+        else if (anyErrorState)
+        {
+            live.Status = "Hata";
+            if (string.IsNullOrWhiteSpace(live.LastError))
+            {
+                var reqIdStr = request.Id.ToString();
+                var recentLog = await _dbContext.FunctionLogs
+                    .AsNoTracking()
+                    .Where(l => l.CreatedAt >= request.OlusturmaTarihi.AddMinutes(-1) &&
+                                ((l.InputValue != null && l.InputValue.Contains(reqIdStr)) ||
+                                 l.ClassName == "TopicAnalysisConsumer" ||
+                                 l.ClassName == "SeriesPlanConsumer"))
+                    .OrderByDescending(l => l.CreatedAt)
+                    .FirstOrDefaultAsync(ct);
+
+                if (!string.IsNullOrWhiteSpace(recentLog?.ErrorMessage))
+                {
+                    live.LastError = recentLog.ErrorMessage;
+                    live.Message = recentLog.ErrorMessage;
+                }
+            }
+        }
+        else if (request.KonuAnalizi == null || request.KonuAnalizi.Durum == AnalizDurumu.Bekliyor || request.KonuAnalizi.Durum == AnalizDurumu.Isleniyor)
+        {
+            live.Status = "Isleniyor";
+            if (live.StageKey is not ("KaynakTarama" or "KonuAnalizi"))
+            {
+                live.StageKey = "KaynakTarama";
+                live.StageLabel = "Kaynaklar Taranıyor";
+            }
+
+            if (totalSources > 0 && live.StageKey == "KaynakTarama")
+            {
+                var dbPercent = Math.Clamp((int)Math.Round(dbProcessed * 60.0 / totalSources), 2, 60);
+                live.OverallPercent = Math.Max(live.OverallPercent, dbPercent);
+            }
+
+            if (string.IsNullOrWhiteSpace(live.Message))
+            {
+                live.Message = totalSources > 0
+                    ? $"Eğitim kaynakları analiz ediliyor ({dbProcessed}/{totalSources})..."
+                    : "Konu ve kaynak analizi hazırlanıyor...";
+            }
+        }
+        else if (request.KonuAnalizi.Durum == AnalizDurumu.Tamamlandi)
+        {
+            live.Status = "Isleniyor";
+            if (live.StageKey is "KaynakTarama" or "Duraklatildi" or "Hata")
+            {
+                live.StageKey = "SeriHaritasi";
+                live.StageLabel = "Seri Haritası & Kaynak Dağıtımı";
+            }
+            live.OverallPercent = Math.Max(live.OverallPercent, 72);
+            if (string.IsNullOrWhiteSpace(live.Message))
+            {
+                live.Message = "Akıllı seri haritası ve kaynak dağılımı hazırlanıyor...";
+            }
+        }
+
+        return live;
     }
 
     private static List<Guid> SafeDeserializeGuidList(string? raw)

@@ -92,6 +92,7 @@ public static class ServiceRegistration
         services.AddHttpClient();
         services.AddSingleton<IAiProviderSettingsService, AiProviderSettingsService>();
         services.AddSingleton<IPipelineStateTracker, PipelineStateTracker>();
+        services.AddSingleton<ISeriesPlannerProgressTracker, SeriesPlannerProgressTracker>();
 
         if (isStandalone)
         {

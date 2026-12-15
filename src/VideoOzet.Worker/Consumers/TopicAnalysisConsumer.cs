@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using VideoOzet.Business.DTOs;
 using VideoOzet.Business.Events;
@@ -26,6 +27,7 @@ public class TopicAnalysisConsumer : IConsumer<TopicAnalysisRequestedEvent>
     private readonly ISourceTopicMapper _topicMapper;
     private readonly ISourceContextBuilder? _sourceContextBuilder;
     private readonly IPlanningBriefAssistantService? _planningBriefAssistant;
+    private readonly ISeriesPlannerProgressTracker? _progressTracker;
     private readonly ILogService _logService;
     private readonly ILogger<TopicAnalysisConsumer> _logger;
 
@@ -36,7 +38,8 @@ public class TopicAnalysisConsumer : IConsumer<TopicAnalysisRequestedEvent>
         ILogService logService,
         ILogger<TopicAnalysisConsumer> logger,
         ISourceContextBuilder? sourceContextBuilder = null,
-        IPlanningBriefAssistantService? planningBriefAssistant = null)
+        IPlanningBriefAssistantService? planningBriefAssistant = null,
+        ISeriesPlannerProgressTracker? progressTracker = null)
     {
         _dbContext = dbContext;
         _synthesisProvider = synthesisProvider;
@@ -45,6 +48,7 @@ public class TopicAnalysisConsumer : IConsumer<TopicAnalysisRequestedEvent>
         _logger = logger;
         _sourceContextBuilder = sourceContextBuilder;
         _planningBriefAssistant = planningBriefAssistant;
+        _progressTracker = progressTracker;
     }
 
     public async Task Consume(ConsumeContext<TopicAnalysisRequestedEvent> context)
@@ -87,17 +91,149 @@ public class TopicAnalysisConsumer : IConsumer<TopicAnalysisRequestedEvent>
 
             await _dbContext.SaveChangesAsync(context.CancellationToken);
 
+            if (_progressTracker != null)
+            {
+                await _progressTracker.UpdateAsync(
+                    request.Id,
+                    s =>
+                    {
+                        s.StageKey = "KaynakTarama";
+                        s.StageLabel = "Kaynaklar Taranıyor";
+                        s.Status = "Isleniyor";
+                        s.OverallPercent = 2;
+                        s.LastError = null;
+                        s.LastWarning = null;
+                        s.CurrentItemTitle = string.Empty;
+                        s.CurrentItemType = string.Empty;
+                        s.CurrentSubStep = null;
+                        s.TotalSubSteps = null;
+                        s.Message = "Eğitimdeki tüm kaynaklar kontrol ediliyor...";
+                    },
+                    logLevel: "info",
+                    logMessage: "Konu ve kaynak tarama süreci başlatıldı.",
+                    ct: context.CancellationToken);
+            }
+
             await context.Publish(new PipelineProgressEvent
             {
+                ContentRequestId = request.Id,
                 VideoId = Guid.Empty,
                 EgitimId = message.EgitimId,
-                Asama = "KonuAnalizi",
+                Asama = "KaynakTarama",
                 Durum = "Basladi",
-                Mesaj = "Eğitimdeki tüm kaynak kartları ve yazar tezi analiz ediliyor..."
+                Yuzde = 2,
+                Mesaj = "Eğitimdeki tüm kaynaklar kontrol ediliyor..."
             }, context.CancellationToken);
 
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
+            var lastCancelCheckUtc = DateTime.MinValue;
+            var lastSignalRPublishUtc = DateTime.MinValue;
+
             // 2. Zengin Yapılandırılmış Kaynak Kartları (%100 Kaynak Görünürlüğü; boş dönerse BuildTopicDigestAsync fallback)
-            var structuredCards = await _topicMapper.GetStructuredSourceCardsAsync(message.EgitimId, context.CancellationToken);
+            var structuredCards = await _topicMapper.GetStructuredSourceCardsAsync(
+                message.EgitimId,
+                async progress =>
+                {
+                    var nowUtc = DateTime.UtcNow;
+                    if (!progress.FromCache || (nowUtc - lastCancelCheckUtc).TotalSeconds >= 2.0)
+                    {
+                        lastCancelCheckUtc = nowUtc;
+                        var latestDurum = await _dbContext.ContentRequests.AsNoTracking()
+                            .Where(x => x.Id == request.Id)
+                            .Select(x => x.Durum)
+                            .FirstOrDefaultAsync(CancellationToken.None);
+
+                        if (latestDurum == ContentRequestDurumu.Hata)
+                        {
+                            linkedCts.Cancel();
+                            linkedCts.Token.ThrowIfCancellationRequested();
+                        }
+                    }
+
+                    int overallPct = progress.TotalCount > 0
+                        ? Math.Clamp((int)Math.Round(progress.ProcessedCount * 60.0 / progress.TotalCount), 2, 60)
+                        : 10;
+
+                    string chunkSuffix = (progress.TotalChunks ?? 0) > 1 && progress.CurrentChunk.HasValue
+                        ? $" (Pencere {progress.CurrentChunk}/{progress.TotalChunks})"
+                        : string.Empty;
+
+                    string liveMsg = !string.IsNullOrWhiteSpace(progress.WarningMessage)
+                        ? progress.WarningMessage!
+                        : progress.FromCache
+                            ? $"Kaynak kartları hazırlanıyor: {progress.ProcessedCount}/{progress.TotalCount} (önbellek: {progress.CachedCount}, yeni: {progress.ExtractedCount})"
+                            : $"İnceleniyor: {progress.CurrentSourceTitle}{chunkSuffix} ({progress.ProcessedCount}/{progress.TotalCount})";
+
+                    string? logLevel = null;
+                    string? logMessage = null;
+                    if (!string.IsNullOrWhiteSpace(progress.WarningMessage))
+                    {
+                        logLevel = "warning";
+                        logMessage = progress.WarningMessage;
+                    }
+                    else if (!progress.FromCache && progress.CurrentChunk == null && progress.ProcessedCount > 0)
+                    {
+                        logLevel = "success";
+                        logMessage = $"{progress.CurrentSourceType} tamamlandı: {progress.CurrentSourceTitle} ({progress.ProcessedCount}/{progress.TotalCount})";
+                    }
+                    else if (progress.FromCache && progress.ProcessedCount > 0 && (progress.ProcessedCount % 15 == 0 || progress.ProcessedCount == progress.TotalCount))
+                    {
+                        logLevel = "info";
+                        logMessage = $"Önbellekten {progress.ProcessedCount}/{progress.TotalCount} kaynak yüklendi.";
+                    }
+
+                    if (_progressTracker != null)
+                    {
+                        await _progressTracker.UpdateAsync(
+                            request.Id,
+                            s =>
+                            {
+                                s.StageKey = "KaynakTarama";
+                                s.StageLabel = "Kaynaklar Taranıyor";
+                                s.Status = "Isleniyor";
+                                s.OverallPercent = overallPct;
+                                s.ProcessedSources = progress.ProcessedCount;
+                                s.TotalSources = progress.TotalCount;
+                                s.CachedSources = progress.CachedCount;
+                                s.NewlyExtractedSources = progress.ExtractedCount;
+                                s.FailedSources = progress.FailedCount;
+                                s.VideoDone = progress.VideoDone;
+                                s.VideoTotal = progress.VideoTotal;
+                                s.DocDone = progress.DocDone;
+                                s.DocTotal = progress.DocTotal;
+                                s.CurrentItemTitle = progress.CurrentSourceTitle;
+                                s.CurrentItemType = progress.CurrentSourceType;
+                                s.CurrentSubStep = progress.CurrentChunk;
+                                s.TotalSubSteps = progress.TotalChunks;
+                                if (!string.IsNullOrWhiteSpace(progress.WarningMessage))
+                                    s.LastWarning = progress.WarningMessage;
+                                s.Message = liveMsg;
+                            },
+                            logLevel: logLevel,
+                            logMessage: logMessage,
+                            ct: CancellationToken.None);
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(progress.WarningMessage) ||
+                        (!progress.FromCache && progress.CurrentChunk == null) ||
+                        (nowUtc - lastSignalRPublishUtc).TotalSeconds >= 2.0)
+                    {
+                        lastSignalRPublishUtc = nowUtc;
+                        await context.Publish(new PipelineProgressEvent
+                        {
+                            ContentRequestId = request.Id,
+                            VideoId = Guid.Empty,
+                            EgitimId = message.EgitimId,
+                            Asama = "KaynakTarama",
+                            Durum = "Isleniyor",
+                            Yuzde = overallPct,
+                            MevcutAdim = progress.ProcessedCount,
+                            ToplamAdim = progress.TotalCount,
+                            Mesaj = liveMsg
+                        }, CancellationToken.None);
+                    }
+                },
+                linkedCts.Token);
             string allSourcesData;
             if (structuredCards != null && structuredCards.Count > 0)
             {
@@ -137,7 +273,7 @@ public class TopicAnalysisConsumer : IConsumer<TopicAnalysisRequestedEvent>
                     message.EgitimId,
                     queries,
                     maxChars: 75000,
-                    ct: context.CancellationToken);
+                    ct: linkedCts.Token);
 
                 if (sourceContext != null && !string.IsNullOrWhiteSpace(sourceContext.ContextText))
                 {
@@ -149,16 +285,55 @@ public class TopicAnalysisConsumer : IConsumer<TopicAnalysisRequestedEvent>
             var currentDurum = await _dbContext.ContentRequests.AsNoTracking()
                 .Where(x => x.Id == request.Id)
                 .Select(x => x.Durum)
-                .FirstOrDefaultAsync(context.CancellationToken);
+                .FirstOrDefaultAsync(CancellationToken.None);
             if (currentDurum == ContentRequestDurumu.Hata)
             {
                 _logger.LogInformation("ContentRequest {Id} kullanıcı tarafından durdurulduğu için analiz iptal edildi.", request.Id);
+                if (_progressTracker != null)
+                {
+                    await _progressTracker.RecordPausedAsync(
+                        request.Id,
+                        "İşlem kullanıcı tarafından güvenle duraklatıldı. Tamamlanan kaynaklar önbellekte korundu.",
+                        CancellationToken.None);
+                }
                 return;
             }
 
+            if (_progressTracker != null)
+            {
+                await _progressTracker.UpdateAsync(
+                    request.Id,
+                    s =>
+                    {
+                        s.StageKey = "KonuAnalizi";
+                        s.StageLabel = "Konu ve Yazar Tezi Sentezi";
+                        s.Status = "Isleniyor";
+                        s.OverallPercent = 64;
+                        s.CurrentItemTitle = string.Empty;
+                        s.CurrentItemType = string.Empty;
+                        s.CurrentSubStep = null;
+                        s.TotalSubSteps = null;
+                        s.Message = "Tüm kaynak kartları hazır. AI ana fikir ve konu haritasını sentezliyor...";
+                    },
+                    logLevel: "info",
+                    logMessage: $"Tüm kaynak kartları ({structuredCards?.Count ?? 0}) toplandı; ana konu ve tez sentezi başladı.",
+                    ct: CancellationToken.None);
+            }
+
+            await context.Publish(new PipelineProgressEvent
+            {
+                ContentRequestId = request.Id,
+                VideoId = Guid.Empty,
+                EgitimId = message.EgitimId,
+                Asama = "KonuAnalizi",
+                Durum = "Isleniyor",
+                Yuzde = 64,
+                Mesaj = "Tüm kaynak kartları hazır. AI ana fikir ve konu haritasını sentezliyor..."
+            }, linkedCts.Token);
+
             // 3. [YAZAR-TEZİ VE KURGU DİREKTİFİ] enjeksiyonu ile AI Analizi (Reduce)
             var authorThesisPromptInput = BuildAuthorThesisDirective(request.Konu, request.PlanlamaBrifi, request.EkTonTalimati, request.HedefKitle);
-            var analizJsonStr = await _synthesisProvider.AnalyzeTopicAsync(authorThesisPromptInput, combinedSources, context.CancellationToken);
+            var analizJsonStr = await _synthesisProvider.AnalyzeTopicAsync(authorThesisPromptInput, combinedSources, linkedCts.Token);
             var analizData = LlmJson.Deserialize<JsonElement>(analizJsonStr);
             if (analizData.ValueKind != JsonValueKind.Object)
             {
@@ -181,13 +356,32 @@ public class TopicAnalysisConsumer : IConsumer<TopicAnalysisRequestedEvent>
             await _dbContext.SaveChangesAsync(context.CancellationToken);
 
             // 5. Tamamlandı Sinyali
+            if (_progressTracker != null)
+            {
+                await _progressTracker.UpdateAsync(
+                    request.Id,
+                    s =>
+                    {
+                        s.StageKey = "KonuAnalizi";
+                        s.StageLabel = "Konu ve Yazar Tezi Sentezi";
+                        s.Status = "Isleniyor";
+                        s.OverallPercent = 72;
+                        s.Message = "Konu analizi tamamlandı; seri haritası planlamasına geçiliyor...";
+                    },
+                    logLevel: "success",
+                    logMessage: "Konu ve kaynak kapsam analizi tamamlandı; seri planı başlatılıyor.",
+                    ct: context.CancellationToken);
+            }
+
             await context.Publish(new PipelineProgressEvent
             {
+                ContentRequestId = request.Id,
                 VideoId = Guid.Empty,
                 EgitimId = message.EgitimId,
                 Asama = "KonuAnalizi",
                 Durum = "Tamamlandi",
-                Mesaj = "Konu ve kaynak kapsam analizi tamamlandı."
+                Yuzde = 72,
+                Mesaj = "Konu analizi tamamlandı; seri haritası planlamasına geçiliyor..."
             }, context.CancellationToken);
 
             await context.Publish(new TopicAnalysisCompletedEvent
@@ -197,9 +391,26 @@ public class TopicAnalysisConsumer : IConsumer<TopicAnalysisRequestedEvent>
                 KonuAnaliziId = konuAnalizi.Id
             }, context.CancellationToken);
         }
+        catch (OperationCanceledException) when (!context.CancellationToken.IsCancellationRequested)
+        {
+            _logger.LogInformation("TopicAnalysisConsumer kullanıcı tarafından duraklatıldı (RequestId: {RequestId}).", request.Id);
+
+            if (_progressTracker != null)
+            {
+                await _progressTracker.RecordPausedAsync(
+                    request.Id,
+                    "İşlem kullanıcı tarafından güvenle duraklatıldı. Tamamlanan kaynaklar önbellekte korundu.",
+                    CancellationToken.None);
+            }
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "TopicAnalysisConsumer hata fırlattı: {Message}", ex.Message);
+
+            if (_progressTracker != null)
+            {
+                await _progressTracker.RecordErrorAsync(request.Id, "KonuAnalizi", ex.Message, CancellationToken.None);
+            }
 
             await ConsumerFailureGuard.TryPersistFailureStateAsync(_dbContext, _logger, async (db, ct) =>
             {
