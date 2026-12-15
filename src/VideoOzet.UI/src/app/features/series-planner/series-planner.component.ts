@@ -146,6 +146,7 @@ export class SeriesPlannerComponent implements OnInit, OnDestroy {
       this.signalRService.contentError$.subscribe((data: any) => {
         if (data && (!data.contentRequestId || data.contentRequestId === this.contentRequestId)) {
           console.warn('SignalR içerik hatası:', data.hataMesaji);
+          this.isDrafting = false;
           if (data.hataMesaji) {
             this.signalRErrorMessage = data.hataMesaji;
           }
@@ -182,6 +183,7 @@ export class SeriesPlannerComponent implements OnInit, OnDestroy {
       next: (res) => {
         this.data = res;
         this.isLoading = false;
+        this.isDrafting = false;
 
         this.parseAnalysisAndPlanLists();
         this.syncEgitimKaynaklari();
@@ -196,7 +198,6 @@ export class SeriesPlannerComponent implements OnInit, OnDestroy {
         } else {
           this.stopPolling();
           this.stopClock();
-          this.isDrafting = false;
         }
       },
       error: (err) => {
@@ -405,7 +406,7 @@ export class SeriesPlannerComponent implements OnInit, OnDestroy {
       return true;
     }
 
-    if (this.liveProgress?.status === 'Duraklatildi' || d.guncelPlan?.durum === 'Iptal') {
+    if (this.liveProgress?.status === 'Duraklatildi' || this.liveProgress?.status === 'Hata' || d.guncelPlan?.durum === 'Iptal') {
       return false;
     }
 
@@ -448,7 +449,7 @@ export class SeriesPlannerComponent implements OnInit, OnDestroy {
     if (!d) return true;
     if (this.isDrafting) return true;
 
-    if (this.liveProgress?.status === 'Duraklatildi' || d.guncelPlan?.durum === 'Iptal') {
+    if (this.liveProgress?.status === 'Duraklatildi' || this.liveProgress?.status === 'Hata' || d.guncelPlan?.durum === 'Iptal') {
       return false;
     }
 
