@@ -93,6 +93,7 @@ public static class ServiceRegistration
         services.AddSingleton<IAiProviderSettingsService, AiProviderSettingsService>();
         services.AddSingleton<IPipelineStateTracker, PipelineStateTracker>();
         services.AddSingleton<ISeriesPlannerProgressTracker, SeriesPlannerProgressTracker>();
+        services.AddSingleton<IEpisodeProgressTracker, EpisodeProgressTracker>();
 
         if (isStandalone)
         {

@@ -92,10 +92,12 @@ public class SeriesVideoGenerationConsumer : IConsumer<SeriesVideoGenerationComm
 
             await context.Publish(new PipelineProgressEvent
             {
+                ContentRequestId = request.Id,
                 VideoId = Guid.Empty,
                 EgitimId = message.EgitimId,
                 Asama = $"BolumUretimi-{bolum.BolumNo}",
                 Durum = "Basladi",
+                Yuzde = 8,
                 Mesaj = $"{bolum.BolumNo}. bölüm ({bolum.HedefSureDk} dk) için kaynaklar toplanıyor..."
             }, context.CancellationToken);
 
@@ -295,17 +297,34 @@ public class SeriesVideoGenerationConsumer : IConsumer<SeriesVideoGenerationComm
                 KaynakBaglamiText = allSourcesData
             };
 
+            // İptal kontrolü (kullanıcı durdurmuşsa LLM üretimine geçmeden çık)
+            var currentBolumDurum = await _dbContext.SeriBolumler.AsNoTracking()
+                .Where(b => b.Id == bolum.Id)
+                .Select(b => b.Durum)
+                .FirstOrDefaultAsync(context.CancellationToken);
+            var currentReqDurum = await _dbContext.ContentRequests.AsNoTracking()
+                .Where(r => r.Id == request.Id)
+                .Select(r => r.Durum)
+                .FirstOrDefaultAsync(context.CancellationToken);
+            if (currentBolumDurum == BolumDurumu.Hata || currentReqDurum == ContentRequestDurumu.Hata)
+            {
+                _logger.LogInformation("Bölüm {BolumNo} kullanıcı tarafından durdurulduğu için LLM üretimi atlandı.", bolum.BolumNo);
+                return;
+            }
+
             // 4. 3 Aşamalı AgentWrite Sahne-Sahne Üretim (SignalR canlı ilerleme yayınıyla)
             var (arastirmaOzeti, videoPlani, parsedDevirNotu) = await _synthesisProvider.GenerateSeriesEpisodeAsync(
                 episodeRequest,
-                onProgress: async (progressMsg, _) =>
+                onProgress: async (progressMsg, pct) =>
                 {
                     await context.Publish(new PipelineProgressEvent
                     {
+                        ContentRequestId = request.Id,
                         VideoId = Guid.Empty,
                         EgitimId = message.EgitimId,
                         Asama = $"BolumUretimi-{bolum.BolumNo}",
                         Durum = "Isleniyor",
+                        Yuzde = pct,
                         Mesaj = progressMsg
                     }, context.CancellationToken);
                 },
@@ -357,6 +376,16 @@ public class SeriesVideoGenerationConsumer : IConsumer<SeriesVideoGenerationComm
 
             // ─── 5. VeriScore İki Katmanlı Kalite Kontrol (QC) ve Tez-Korumalı Auto-Refine ───
             _logger.LogInformation("Bölüm {BolumNo} için VeriScore Kalite Kontrol (QC) çalıştırılıyor...", bolum.BolumNo);
+            await context.Publish(new PipelineProgressEvent
+            {
+                ContentRequestId = request.Id,
+                VideoId = Guid.Empty,
+                EgitimId = message.EgitimId,
+                Asama = $"BolumUretimi-{bolum.BolumNo}",
+                Durum = "Isleniyor",
+                Yuzde = 92,
+                Mesaj = $"Bölüm {bolum.BolumNo}: VeriScore Kalite Kontrol (QC) doğrulaması yapılıyor..."
+            }, context.CancellationToken);
             try
             {
                 var authorThesisContext = BuildAuthorThesisContextForQc(request, seriPlani, bolum, onayVePlanDirektifi);
@@ -397,6 +426,17 @@ public class SeriesVideoGenerationConsumer : IConsumer<SeriesVideoGenerationComm
                     !string.IsNullOrWhiteSpace(unsupportedFactualList))
                 {
                     _dbContext.BolumRevizyonlari.Add(revizyon);
+
+                    await context.Publish(new PipelineProgressEvent
+                    {
+                        ContentRequestId = request.Id,
+                        VideoId = Guid.Empty,
+                        EgitimId = message.EgitimId,
+                        Asama = $"BolumUretimi-{bolum.BolumNo}",
+                        Durum = "Isleniyor",
+                        Yuzde = 96,
+                        Mesaj = $"Bölüm {bolum.BolumNo}: Otomatik kanıt öz-düzeltmesi (Auto-Refine) uygulanıyor..."
+                    }, context.CancellationToken);
 
                     var refineInstruction =
                         "VERİSCORE TEZ VE ONAYLI PLAN KORUMALI ÖZ-DÜZELTME TALİMATI:\n" +
@@ -473,10 +513,12 @@ public class SeriesVideoGenerationConsumer : IConsumer<SeriesVideoGenerationComm
 
             await context.Publish(new PipelineProgressEvent
             {
+                ContentRequestId = request.Id,
                 VideoId = Guid.Empty,
                 EgitimId = message.EgitimId,
                 Asama = $"BolumUretimi-{bolum.BolumNo}",
                 Durum = "Tamamlandi",
+                Yuzde = 100,
                 Mesaj = $"{bolum.BolumNo}. bölüm ({hedefSureDk} dk) başarıyla üretildi."
             }, context.CancellationToken);
 

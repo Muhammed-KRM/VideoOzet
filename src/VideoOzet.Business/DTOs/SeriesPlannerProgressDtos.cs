@@ -57,3 +57,22 @@ public class SeriesPlannerLogEntryDto
     public string Stage { get; set; } = string.Empty;
     public string Message { get; set; } = string.Empty;
 }
+
+public class EpisodeLiveProgressDto
+{
+    public Guid EgitimId { get; set; }
+    public int BolumNo { get; set; }
+    public string StageKey { get; set; } = "KaynakBaglami";
+    public string StageLabel { get; set; } = "Kaynak Bağlamı (RAG)";
+    public string Status { get; set; } = "Bekliyor";
+    public string Message { get; set; } = string.Empty;
+    public int OverallPercent { get; set; }
+    public int CompletedScenes { get; set; }
+    public int TotalScenes { get; set; }
+    public string? LastError { get; set; }
+    public string? LastWarning { get; set; }
+    public DateTime? StartedAtUtc { get; set; }
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+    public List<SeriesPlannerLogEntryDto> RecentEvents { get; set; } = new();
+}
+

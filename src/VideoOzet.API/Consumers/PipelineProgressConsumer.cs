@@ -1,3 +1,5 @@
+using System;
+using System.Text.RegularExpressions;
 using MassTransit;
 using Microsoft.AspNetCore.SignalR;
 using System.Threading.Tasks;
@@ -18,18 +20,25 @@ public class PipelineProgressConsumer :
     IConsumer<SeriesVideoGeneratedEvent>,
     IConsumer<SeriesPlanCompletedEvent>
 {
+    private static readonly Regex ErrorEpisodeNumberRegex = new(
+        @"Bölüm\s+(\d+)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     private readonly IHubContext<PipelineHub> _hubContext;
     private readonly ILogger<PipelineProgressConsumer> _logger;
     private readonly IPipelineStateTracker? _stateTracker;
+    private readonly IEpisodeProgressTracker? _episodeProgressTracker;
 
     public PipelineProgressConsumer(
         IHubContext<PipelineHub> hubContext,
         ILogger<PipelineProgressConsumer> logger,
-        IPipelineStateTracker? stateTracker = null)
+        IPipelineStateTracker? stateTracker = null,
+        IEpisodeProgressTracker? episodeProgressTracker = null)
     {
         _hubContext = hubContext;
         _logger = logger;
         _stateTracker = stateTracker;
+        _episodeProgressTracker = episodeProgressTracker;
     }
 
     public async Task Consume(ConsumeContext<PipelineProgressEvent> context)
@@ -40,6 +49,14 @@ public class PipelineProgressConsumer :
         if (_stateTracker != null)
         {
             await _stateTracker.RecordProgressAsync(evt);
+        }
+
+        if (_episodeProgressTracker != null &&
+            evt.EgitimId.HasValue &&
+            (evt.Asama.StartsWith("BolumUretimi-", StringComparison.OrdinalIgnoreCase) ||
+             evt.Asama.StartsWith("BolumRevizyon-", StringComparison.OrdinalIgnoreCase)))
+        {
+            await _episodeProgressTracker.RecordFromPipelineEventAsync(evt, context.CancellationToken);
         }
 
         // Önyüze SignalR üzerinden olayı gönder
@@ -70,6 +87,18 @@ public class PipelineProgressConsumer :
     {
         var evt = context.Message;
         _logger.LogError("İçerik Üretimi Hatası: EgitimId={EgitimId}, Hata={Hata}", evt.EgitimId, evt.HataMesaji);
+
+        if (_episodeProgressTracker != null &&
+            evt.EgitimId != Guid.Empty &&
+            !string.IsNullOrWhiteSpace(evt.HataMesaji) &&
+            evt.HataMesaji.Contains("Bölüm", StringComparison.OrdinalIgnoreCase))
+        {
+            var match = ErrorEpisodeNumberRegex.Match(evt.HataMesaji);
+            int bolumNo = match.Success && int.TryParse(match.Groups[1].Value, out var parsed) && parsed > 0
+                ? parsed
+                : 1;
+            await _episodeProgressTracker.RecordErrorAsync(evt.EgitimId, bolumNo, evt.HataMesaji, context.CancellationToken);
+        }
 
         await _hubContext.Clients.All.SendAsync("ContentError", new 
         {

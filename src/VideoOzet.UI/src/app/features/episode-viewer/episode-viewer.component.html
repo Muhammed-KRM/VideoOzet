@@ -57,18 +57,40 @@
                       [ngClass]="{'bg-slate-500': episode.durum === 'Bekliyor', 'bg-indigo-500': episode.durum === 'Isleniyor', 'bg-emerald-500': episode.durum === 'Tamamlandi', 'bg-rose-500': episode.durum === 'Hata'}"></span>
               </span>
               <span class="text-sm font-medium" 
-                    [ngClass]="{'text-slate-300': episode.durum === 'Bekliyor', 'text-indigo-300': episode.durum === 'Isleniyor', 'text-emerald-300': episode.durum === 'Tamamlandi', 'text-rose-300': episode.durum === 'Hata'}">
-                {{ episode.durum === 'Bekliyor' ? 'Sırada' : (episode.durum === 'Isleniyor' ? 'Üretiliyor...' : (episode.durum === 'Hata' ? 'Hata' : 'Tamamlandı')) }}
+                    [ngClass]="{'text-slate-300': episode.durum === 'Bekliyor', 'text-indigo-300': episode.durum === 'Isleniyor', 'text-emerald-300': episode.durum === 'Tamamlandi', 'text-amber-300': episode.durum === 'Hata' && isPaused, 'text-rose-300': episode.durum === 'Hata' && !isPaused}">
+                {{ episode.durum === 'Bekliyor' ? 'Sırada' : (episode.durum === 'Isleniyor' ? (liveProgress?.stageLabel || 'Üretiliyor...') : (episode.durum === 'Hata' ? (isPaused ? 'Durduruldu' : 'Hata') : 'Tamamlandı')) }}
               </span>
             </div>
+
+            <!-- Sol Kutu Canlı İlerleme Özeti -->
+            <div *ngIf="episode.durum === 'Isleniyor' && liveProgress" class="mt-2.5 space-y-1.5">
+              <div class="flex items-center justify-between text-[11px] text-slate-400">
+                <span>{{ liveProgress.totalScenes > 0 ? liveProgress.completedScenes + ' / ' + liveProgress.totalScenes + ' sahne' : 'Hazırlanıyor' }}</span>
+                <span class="font-mono text-indigo-300">%{{ progressPercent }}</span>
+              </div>
+              <div class="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden border border-slate-700/60">
+                <div class="h-full bg-indigo-500 transition-all duration-500" [style.width.%]="progressPercent"></div>
+              </div>
+            </div>
+
             <button
               *ngIf="episode.durum === 'Isleniyor' || episode.durum === 'Bekliyor' || isRevising"
               type="button"
               (click)="cancelProcess()"
               [disabled]="isCancelling"
-              class="mt-2.5 w-full py-1.5 px-3 bg-rose-600/25 hover:bg-rose-600/40 text-rose-200 border border-rose-500/50 rounded-lg text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer"
+              class="mt-2.5 w-full py-1.5 px-3 bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-500/50 rounded-lg text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer"
             >
-              {{ isCancelling ? 'Durduruluyor...' : '⏹ İşlemi Durdur' }}
+              {{ isCancelling ? 'Durduruluyor...' : '⏹ Üretimi Durdur' }}
+            </button>
+
+            <button
+              *ngIf="episode.durum === 'Hata'"
+              type="button"
+              (click)="retryEpisode()"
+              [disabled]="isRevising"
+              class="mt-2.5 w-full py-1.5 px-3 bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-200 border border-emerald-500/40 rounded-lg text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer"
+            >
+              {{ isRevising ? 'Başlatılıyor...' : '▶ Yeniden Başlat' }}
             </button>
           </div>
 
@@ -213,40 +235,186 @@
         <p class="text-slate-400 max-w-md">Bu video şu an üretim sırasında bekliyor. Önceki videolar tamamlandığında bunun üretimi başlayacaktır.</p>
       </div>
 
-      <div *ngIf="episode.durum === 'Isleniyor'" class="bg-slate-800 rounded-xl p-10 border border-slate-700/50 shadow-xl h-full flex flex-col items-center justify-center text-center">
-        <div class="relative w-20 h-20 mb-6">
-          <div class="absolute inset-0 rounded-full border-4 border-slate-700"></div>
-          <div class="absolute inset-0 rounded-full border-4 border-indigo-500 border-t-transparent animate-spin"></div>
-          <div class="absolute inset-0 flex items-center justify-center">
-            <svg xmlns="http://www.w3.org/2000/svg" class="h-8 w-8 text-indigo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19.428 15.428a2 2 0 00-1.022-.547l-2.387-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 10.172V5L8 4z" />
-            </svg>
+      <div *ngIf="episode.durum === 'Isleniyor'" class="bg-slate-800 rounded-xl p-6 sm:p-8 border border-slate-700/50 shadow-xl min-h-[540px] flex flex-col justify-center">
+        <div class="max-w-3xl w-full mx-auto space-y-5">
+          <!-- Üst Başlık & Genel Yüzde -->
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <div class="w-11 h-11 border-4 border-slate-700 border-t-indigo-500 rounded-full animate-spin shrink-0"></div>
+              <div>
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-500/40">
+                    {{ liveProgress?.stageLabel || 'Kaynak Bağlamı (RAG)' }}
+                  </span>
+                  <span class="text-xs font-mono text-slate-400">Geçen: {{ elapsedTimeText }}</span>
+                </div>
+                <h3 class="text-base sm:text-lg font-semibold text-white mt-1">
+                  {{ liveStatusHint || liveProgress?.message || 'Sahne-sahne senaryo yazılıyor, kalite kontrolleri yapılıyor...' }}
+                </h3>
+              </div>
+            </div>
+            <div class="text-right shrink-0">
+              <div class="text-2xl font-extrabold font-mono text-indigo-300">%{{ progressPercent }}</div>
+              <div class="text-[11px] text-slate-400">Üretim İlerlemesi</div>
+            </div>
+          </div>
+
+          <!-- İlerleme Çubuğu -->
+          <div class="w-full h-3 bg-slate-900 rounded-full overflow-hidden border border-slate-700/80 shadow-inner">
+            <div class="h-full bg-gradient-to-r from-indigo-600 via-purple-500 to-emerald-400 transition-all duration-500 rounded-full" [style.width.%]="progressPercent"></div>
+          </div>
+
+          <!-- 5 Aşamalı Bölüm Üretim Adımları -->
+          <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
+            <div *ngFor="let step of episodeSteps"
+                 class="px-2.5 py-2 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 transition-all"
+                 [ngClass]="{
+                   'bg-emerald-950/40 border-emerald-500/40 text-emerald-300': step.state === 'done',
+                   'bg-indigo-950/60 border-indigo-400 text-white shadow-sm shadow-indigo-500/20': step.state === 'active',
+                   'bg-amber-950/40 border-amber-500/40 text-amber-300': step.state === 'paused',
+                   'bg-rose-950/40 border-rose-500/40 text-rose-300': step.state === 'error',
+                   'bg-slate-900/60 border-slate-700/60 text-slate-500': step.state === 'pending'
+                 }">
+              <span *ngIf="step.state === 'done'">✓</span>
+              <span *ngIf="step.state === 'active'" class="inline-block w-2.5 h-2.5 rounded-full border-2 border-indigo-300 border-t-transparent animate-spin shrink-0"></span>
+              <span *ngIf="step.state === 'pending'">○</span>
+              <span *ngIf="step.state === 'paused'">⏸</span>
+              <span *ngIf="step.state === 'error'">!</span>
+              <span class="truncate" [title]="step.label">{{ step.label }}</span>
+            </div>
+          </div>
+
+          <!-- Sahne Sayacı + Model Kalp Atışı -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div class="bg-slate-900/90 border border-slate-700/70 rounded-xl p-3.5 flex items-center justify-between">
+              <div>
+                <div class="text-[11px] text-slate-400 font-semibold uppercase tracking-wider">Sahne İlerlemesi</div>
+                <div class="text-base font-bold text-white font-mono mt-0.5">
+                  {{ liveProgress?.totalScenes > 0 ? liveProgress.completedScenes + ' / ' + liveProgress.totalScenes + ' Sahne' : 'Planlanıyor...' }}
+                </div>
+              </div>
+              <span class="text-xl">🎬</span>
+            </div>
+            <div class="bg-slate-900/90 border border-slate-700/70 rounded-xl p-3.5 flex items-center justify-between">
+              <div>
+                <div class="text-[11px] text-slate-400 font-semibold uppercase tracking-wider">Son Aktivite</div>
+                <div class="text-xs font-mono mt-1 flex items-center gap-1.5"
+                     [ngClass]="isWaitingForLlm ? 'text-amber-300' : 'text-emerald-300'">
+                  <span class="w-2 h-2 rounded-full" [ngClass]="isWaitingForLlm ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'"></span>
+                  <span>
+                    {{ secondsSinceLastUpdate !== null
+                      ? (isWaitingForLlm ? 'Model yanıtı bekleniyor (' + secondsSinceLastUpdate + ' sn)' : secondsSinceLastUpdate + ' sn önce güncellendi')
+                      : 'Aktif olarak işleniyor...' }}
+                  </span>
+                </div>
+              </div>
+              <span class="text-xl">📡</span>
+            </div>
+          </div>
+
+          <!-- Canlı Uyarı Kutusu -->
+          <div *ngIf="lastWarningMessage" class="p-3.5 rounded-xl bg-amber-950/40 border border-amber-500/40 flex items-start gap-2.5 text-left">
+            <span class="text-amber-300 text-sm shrink-0">⚠️</span>
+            <div class="text-xs text-amber-200 leading-relaxed">
+              <span class="font-bold block text-amber-300">Canlı Uyarı</span>
+              {{ lastWarningMessage }}
+            </div>
+          </div>
+
+          <!-- Canlı İşlem Günlüğü -->
+          <div class="bg-slate-900/90 border border-slate-700/70 rounded-xl overflow-hidden text-left">
+            <button type="button" (click)="showActivityLog = !showActivityLog" class="w-full px-3.5 py-2 flex items-center justify-between text-xs font-semibold text-slate-300 hover:bg-slate-800/70 cursor-pointer">
+              <span>📋 Canlı Üretim Günlüğü ({{ liveProgress?.recentEvents?.length || 0 }})</span>
+              <span class="text-[11px] text-slate-400">{{ showActivityLog ? 'Gizle ▲' : 'Göster ▼' }}</span>
+            </button>
+            <div *ngIf="showActivityLog" class="px-3.5 pb-3 max-h-40 overflow-y-auto space-y-1.5 border-t border-slate-800 pt-2">
+              <p *ngIf="!liveProgress?.recentEvents?.length" class="text-[11px] text-slate-500">Üretim adımları burada canlı olarak listelenir...</p>
+              <div *ngFor="let ev of liveProgress?.recentEvents" class="text-[11px] flex items-start gap-2">
+                <span class="font-mono text-slate-500 shrink-0">{{ ev.timestampUtc | date:'HH:mm:ss' }}</span>
+                <span [ngClass]="{
+                  'text-rose-300': ev.level === 'error',
+                  'text-amber-300': ev.level === 'warning',
+                  'text-emerald-300': ev.level === 'success',
+                  'text-slate-300': ev.level === 'info'
+                }">{{ ev.message }}</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Alt Kontrol: Durdur -->
+          <div class="flex flex-col sm:flex-row items-center justify-between gap-3 pt-1">
+            <p class="text-xs text-slate-400">
+              Uzun sahneli bölümlerde her sahne grubu sırayla yazılır. İstediğiniz zaman işlemi durdurup tekrar başlatabilirsiniz.
+            </p>
+            <button type="button" (click)="cancelProcess()" [disabled]="isCancelling" class="px-4 py-2 bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-500/50 rounded-lg text-xs sm:text-sm font-semibold transition-all disabled:opacity-50 flex items-center gap-2 shrink-0 cursor-pointer">
+              <span>⏹</span> {{ isCancelling ? 'Durduruluyor...' : 'Üretimi Durdur' }}
+            </button>
           </div>
         </div>
-        <h3 class="text-xl font-bold text-white mb-2">AI Videoyu Üretiyor...</h3>
-        <p class="text-slate-400 max-w-md">Sahne-sahne senaryo yazılıyor, kalite kontrolleri yapılıyor. Lütfen bekleyin.</p>
       </div>
 
-      <div *ngIf="episode.durum === 'Hata' && (!episode.revizyonlar || episode.revizyonlar.length === 0)" class="bg-slate-800 rounded-xl p-10 border border-rose-500/30 shadow-xl h-full flex flex-col items-center justify-center text-center">
-        <div class="w-16 h-16 bg-rose-500/20 rounded-full flex items-center justify-center mb-4 text-rose-400 text-3xl">!</div>
-        <h3 class="text-xl font-bold text-rose-300 mb-2">Bu bölüm üretilemedi</h3>
-        <p class="text-slate-400 max-w-md mb-6">Aşağıdaki butonla veya soldaki panelden bir talimat yazarak bölümü yeniden üretebilirsiniz.</p>
+      <div *ngIf="episode.durum === 'Hata' && (!episode.revizyonlar || episode.revizyonlar.length === 0)" class="bg-slate-800 rounded-xl p-8 sm:p-10 border shadow-xl min-h-[500px] flex flex-col items-center justify-center text-center"
+           [ngClass]="isPaused ? 'border-amber-500/40' : 'border-rose-500/30'">
+        <div class="w-16 h-16 rounded-full flex items-center justify-center mb-4 text-3xl"
+             [ngClass]="isPaused ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'bg-rose-500/20 text-rose-400 border border-rose-500/40'">
+          {{ isPaused ? '⏸' : '!' }}
+        </div>
+        <h3 class="text-xl font-bold mb-2" [ngClass]="isPaused ? 'text-amber-300' : 'text-rose-300'">
+          {{ isPaused ? 'Bölüm Üretimi Durduruldu' : 'Bu bölüm üretilemedi' }}
+        </h3>
+        <p class="text-slate-300 max-w-lg mb-4 text-sm">
+          {{ isPaused
+            ? 'Üretim isteğiniz üzerine durduruldu. Planınız ve bölüm ayarlarınız korunmaktadır; istediğiniz zaman yeniden başlatabilirsiniz.'
+            : 'Üretim sırasında yapay zeka veya bağlantı kaynaklı bir hata oluştu. Nedeni aşağıda görebilir ve düzelttikten sonra yeniden başlatabilirsiniz.' }}
+        </p>
+
+        <div *ngIf="lastErrorMessage" class="w-full max-w-2xl mb-4 p-4 rounded-xl bg-rose-950/40 border border-rose-500/40 text-left space-y-1">
+          <div class="text-[11px] font-bold uppercase tracking-wider text-rose-300">Tespit Edilen Hata Detayı</div>
+          <p class="text-xs text-rose-100 whitespace-pre-wrap leading-relaxed">{{ lastErrorMessage }}</p>
+        </div>
+
+        <div *ngIf="liveProgress?.recentEvents?.length" class="w-full max-w-2xl mb-5 bg-slate-900/90 border border-slate-700/70 rounded-xl p-3 text-left">
+          <div class="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-2">Son Aktiviteler</div>
+          <div class="max-h-32 overflow-y-auto space-y-1.5 pr-1">
+            <div *ngFor="let ev of liveProgress.recentEvents" class="text-[11px] flex items-start gap-2">
+              <span class="font-mono text-slate-500 shrink-0">{{ ev.timestampUtc | date:'HH:mm:ss' }}</span>
+              <span [ngClass]="{
+                'text-rose-300': ev.level === 'error',
+                'text-amber-300': ev.level === 'warning',
+                'text-emerald-300': ev.level === 'success',
+                'text-slate-300': ev.level === 'info'
+              }">{{ ev.message }}</span>
+            </div>
+          </div>
+        </div>
+
         <button 
           type="button"
           (click)="retryEpisode()" 
           [disabled]="isRevising" 
-          class="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-lg shadow-lg shadow-indigo-600/30 transition-all disabled:opacity-50 flex items-center gap-2 text-sm">
+          class="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-lg shadow-lg shadow-emerald-600/25 transition-all disabled:opacity-50 flex items-center gap-2 text-sm cursor-pointer">
           <span *ngIf="isRevising" class="animate-spin h-4 w-4 border-2 border-white border-t-transparent rounded-full"></span>
-          <span>🔄 Bölümü Yeniden Üret</span>
+          <span>{{ isRevising ? 'Başlatılıyor...' : '▶ Yeniden Başlat / Üretime Devam Et' }}</span>
         </button>
       </div>
 
       <div *ngIf="(episode.durum === 'Tamamlandi' || (episode.durum === 'Hata' && episode.revizyonlar?.length > 0)) && getAktifRevizyon()">
         <!-- Revizyon Hatası Uyarı Bandı (Mevcut Metin Korunur) -->
-        <div *ngIf="episode.durum === 'Hata'" class="mb-4 bg-rose-500/15 border border-rose-500/40 rounded-xl p-3 flex items-center justify-between gap-3">
-          <p class="text-xs text-rose-200">
-            ⚠️ Son revizyon isteği sırasında bağlantı/AI hatası oluştu (ör. Yerel Proxy kapalı olabilir). Mevcut sürümünüz korunuyor; proxy/ayarınızı kontrol edip soldan tekrar revizyon isteyebilirsiniz.
-          </p>
+        <div *ngIf="episode.durum === 'Hata'" class="mb-4 bg-rose-500/15 border border-rose-500/40 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div class="space-y-1">
+            <p class="text-xs font-semibold text-rose-200">
+              ⚠️ Son revizyon/yeniden üretim sırasında hata oluştu. Mevcut sürümünüz korunuyor.
+            </p>
+            <p *ngIf="lastErrorMessage" class="text-[11px] text-rose-300/90">{{ lastErrorMessage }}</p>
+          </div>
+          <button
+            type="button"
+            (click)="retryEpisode()"
+            [disabled]="isRevising"
+            class="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold rounded-lg shrink-0 cursor-pointer"
+          >
+            🔄 Tekrar Dene
+          </button>
         </div>
         <!-- Eski Sürüm Görüntüleme Bildirimi -->
         <div *ngIf="getAktifRevizyon()?.id !== episode.aktifRevizyonId" class="mb-4 bg-amber-500/10 border border-amber-500/30 rounded-xl p-3 flex items-center justify-between">

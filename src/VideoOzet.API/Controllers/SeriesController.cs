@@ -29,6 +29,7 @@ public class SeriesController : ControllerBase
     private readonly ISynthesisProvider? _synthesisProvider;
     private readonly IPlanningBriefAssistantService? _planningBriefAssistant;
     private readonly ISeriesPlannerProgressTracker? _progressTracker;
+    private readonly IEpisodeProgressTracker? _episodeProgressTracker;
 
     public SeriesController(
         AppDbContext dbContext,
@@ -38,7 +39,8 @@ public class SeriesController : ControllerBase
         IQualityCheckService? qcService = null,
         ISynthesisProvider? synthesisProvider = null,
         IPlanningBriefAssistantService? planningBriefAssistant = null,
-        ISeriesPlannerProgressTracker? progressTracker = null)
+        ISeriesPlannerProgressTracker? progressTracker = null,
+        IEpisodeProgressTracker? episodeProgressTracker = null)
     {
         _dbContext = dbContext;
         _publishEndpoint = publishEndpoint;
@@ -48,6 +50,7 @@ public class SeriesController : ControllerBase
         _synthesisProvider = synthesisProvider;
         _planningBriefAssistant = planningBriefAssistant;
         _progressTracker = progressTracker;
+        _episodeProgressTracker = episodeProgressTracker;
     }
 
     /// <summary>
@@ -363,6 +366,16 @@ public class SeriesController : ControllerBase
             firstVideo.Durum = BolumDurumu.Isleniyor;
             await _dbContext.SaveChangesAsync();
 
+            if (_episodeProgressTracker != null && request != null)
+            {
+                var sceneCount = SafeDeserializeScenes(firstVideo.SahneIskeletiJson).Count;
+                await _episodeProgressTracker.RecordStartedAsync(
+                    request.EgitimId,
+                    firstVideo.BolumNo,
+                    sceneCount,
+                    $"{firstVideo.BolumNo}. bölüm ({firstVideo.HedefSureDk} dk) üretimi başlatıldı...");
+            }
+
             await _publishEndpoint.Publish(new SeriesVideoGenerationCommand
             {
                 ContentRequestId = id,
@@ -413,6 +426,16 @@ public class SeriesController : ControllerBase
 
         await _dbContext.SaveChangesAsync();
 
+        if (_episodeProgressTracker != null && bolum.SeriPlani?.ContentRequest != null)
+        {
+            var sceneCount = SafeDeserializeScenes(bolum.SahneIskeletiJson).Count;
+            await _episodeProgressTracker.RecordStartedAsync(
+                bolum.SeriPlani.ContentRequest.EgitimId,
+                bolum.BolumNo,
+                sceneCount,
+                $"{bolum.BolumNo}. bölüm üretimi yeniden başlatıldı...");
+        }
+
         await _publishEndpoint.Publish(new SeriesVideoGenerationCommand
         {
             ContentRequestId = id,
@@ -451,7 +474,21 @@ public class SeriesController : ControllerBase
             return Conflict(new { Mesaj = "Bu video şu anda zaten üretiliyor." });
 
         bolum.Durum = BolumDurumu.Isleniyor;
+        if (bolum.SeriPlani?.ContentRequest != null && bolum.SeriPlani.ContentRequest.Durum == ContentRequestDurumu.Hata)
+        {
+            bolum.SeriPlani.ContentRequest.Durum = ContentRequestDurumu.IcerikUretiliyor;
+        }
         await _dbContext.SaveChangesAsync();
+
+        if (_episodeProgressTracker != null && bolum.SeriPlani?.ContentRequest != null)
+        {
+            var sceneCount = SafeDeserializeScenes(bolum.SahneIskeletiJson).Count;
+            await _episodeProgressTracker.RecordStartedAsync(
+                bolum.SeriPlani.ContentRequest.EgitimId,
+                bolum.BolumNo,
+                sceneCount,
+                $"{bolum.BolumNo}. bölüm için revizyon / yeniden üretim başlatıldı...");
+        }
 
         var isYenidenDene = string.IsNullOrWhiteSpace(dto?.Talimat) ||
             dto.Talimat.Trim().Equals("yeniden dene", StringComparison.OrdinalIgnoreCase) ||
@@ -1055,6 +1092,8 @@ public class SeriesController : ControllerBase
             };
         }).ToList();
 
+        var canliIlerleme = await BuildEpisodeLiveProgressAsync(bolum, ct);
+
         return new
         {
             bolum.Id,
@@ -1071,8 +1110,106 @@ public class SeriesController : ControllerBase
             bolum.AktifRevizyonId,
             bolum.BaglamEskidi,
             bolum.BaglamSorunlariJson,
+            CanliIlerleme = canliIlerleme,
             Revizyonlar = revisionDtos
         };
+    }
+
+    private async Task<EpisodeLiveProgressDto> BuildEpisodeLiveProgressAsync(SeriBolum bolum, CancellationToken ct)
+    {
+        var egitimId = bolum.SeriPlani?.ContentRequest?.EgitimId ?? Guid.Empty;
+        var totalPlannedScenes = SafeDeserializeScenes(bolum.SahneIskeletiJson).Count;
+
+        var live = (_episodeProgressTracker != null && egitimId != Guid.Empty)
+            ? await _episodeProgressTracker.GetAsync(egitimId, bolum.BolumNo, ct)
+            : null;
+
+        live ??= new EpisodeLiveProgressDto
+        {
+            EgitimId = egitimId,
+            BolumNo = bolum.BolumNo,
+            UpdatedAtUtc = DateTime.UtcNow
+        };
+
+        live.EgitimId = egitimId;
+        live.BolumNo = bolum.BolumNo;
+        if (totalPlannedScenes > 0 && live.TotalScenes <= 0)
+            live.TotalScenes = totalPlannedScenes;
+
+        if (!live.StartedAtUtc.HasValue && egitimId != Guid.Empty)
+        {
+            var latestPipelineLog = await _dbContext.PipelineLogs
+                .AsNoTracking()
+                .Where(l => l.EgitimId == egitimId && l.Asama == PipelineAsamasi.Sentez)
+                .OrderByDescending(l => l.BaslangicZamani)
+                .FirstOrDefaultAsync(ct);
+
+            if (latestPipelineLog != null)
+                live.StartedAtUtc = latestPipelineLog.BaslangicZamani;
+        }
+
+        if (bolum.Durum == BolumDurumu.Tamamlandi)
+        {
+            live.StageKey = "Tamamlandi";
+            live.StageLabel = "Bölüm Hazır";
+            live.Status = "Tamamlandi";
+            live.OverallPercent = 100;
+            if (live.TotalScenes > 0)
+                live.CompletedScenes = live.TotalScenes;
+            live.LastError = null;
+            if (string.IsNullOrWhiteSpace(live.Message))
+                live.Message = $"{bolum.BolumNo}. bölüm üretimi tamamlandı.";
+        }
+        else if (bolum.Durum == BolumDurumu.Hata)
+        {
+            var paused = string.Equals(live.Status, "Duraklatildi", StringComparison.OrdinalIgnoreCase);
+            live.Status = paused ? "Duraklatildi" : "Hata";
+            if (paused)
+            {
+                live.StageKey = "Duraklatildi";
+                live.StageLabel = "Durduruldu";
+                if (string.IsNullOrWhiteSpace(live.Message))
+                    live.Message = "Bölüm üretimi kullanıcı tarafından durduruldu. İstediğiniz zaman yeniden başlatabilirsiniz.";
+            }
+            else if (string.IsNullOrWhiteSpace(live.LastError))
+            {
+                var recentErr = await _dbContext.FunctionLogs
+                    .AsNoTracking()
+                    .Where(l => l.ClassName == "SeriesVideoGenerationConsumer" || l.ClassName == "SeriesVideoRevisionConsumer")
+                    .OrderByDescending(l => l.CreatedAt)
+                    .FirstOrDefaultAsync(ct);
+
+                if (!string.IsNullOrWhiteSpace(recentErr?.ErrorMessage))
+                {
+                    live.LastError = recentErr.ErrorMessage;
+                    live.Message = recentErr.ErrorMessage;
+                }
+            }
+        }
+        else if (bolum.Durum == BolumDurumu.Isleniyor)
+        {
+            live.Status = "Isleniyor";
+            live.OverallPercent = Math.Max(live.OverallPercent, 5);
+            if (string.IsNullOrWhiteSpace(live.StageKey))
+            {
+                live.StageKey = "KaynakBaglami";
+                live.StageLabel = "Kaynak Bağlamı (RAG)";
+            }
+            if (string.IsNullOrWhiteSpace(live.Message))
+            {
+                live.Message = $"{bolum.BolumNo}. bölüm için kaynaklar toplanıyor ve sahne-sahne senaryo hazırlanıyor...";
+            }
+        }
+        else
+        {
+            live.Status = "Bekliyor";
+            live.StageKey = "KaynakBaglami";
+            live.StageLabel = "Üretim Sırasında";
+            if (string.IsNullOrWhiteSpace(live.Message))
+                live.Message = $"{bolum.BolumNo}. bölüm üretim sırasını bekliyor.";
+        }
+
+        return live;
     }
 
     private async Task<List<CourseSourceCardDto>> LoadCourseSourceCardsAsync(Guid egitimId, CancellationToken ct)
@@ -1280,6 +1417,7 @@ public class SeriesController : ControllerBase
             request.KonuAnalizi.Durum = AnalizDurumu.Hata;
         }
 
+        var pausedEpisodeNos = new List<int>();
         foreach (var plan in request.SeriPlanlari)
         {
             if (plan.Durum == SeriPlanDurumu.Taslak || plan.Durum == SeriPlanDurumu.Olusturuluyor)
@@ -1288,11 +1426,26 @@ public class SeriesController : ControllerBase
             foreach (var bolum in plan.SeriBolumler)
             {
                 if (bolum.Durum == BolumDurumu.Bekliyor || bolum.Durum == BolumDurumu.Isleniyor)
+                {
                     bolum.Durum = BolumDurumu.Hata;
+                    pausedEpisodeNos.Add(bolum.BolumNo);
+                }
             }
         }
 
         await _dbContext.SaveChangesAsync(ct);
+
+        if (_episodeProgressTracker != null && request.EgitimId != Guid.Empty)
+        {
+            foreach (var epNo in pausedEpisodeNos.Distinct())
+            {
+                await _episodeProgressTracker.RecordPausedAsync(
+                    request.EgitimId,
+                    epNo,
+                    "Bölüm üretimi kullanıcı tarafından güvenle durduruldu. İstediğiniz zaman yeniden başlatabilirsiniz.",
+                    ct);
+            }
+        }
 
         if (_progressTracker != null)
         {
