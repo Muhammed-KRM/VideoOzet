@@ -5,7 +5,10 @@ import { RouterModule, Router } from '@angular/router';
 import {
   ApiService,
   CourseSourceCardDto,
+  EpisodeEditSnapshotDto,
   SeriesSceneOutlineItemDto,
+  SuggestEpisodeEditRequestDto,
+  SuggestEpisodeEditResponseDto,
   UpdateEpisodeItemDto,
   UpdatePlanDto
 } from '../../core/services/api.service';
@@ -30,6 +33,21 @@ export class SeriesMapComponent {
   editingIndex: number = -1;
   isNewEpisode = false;
   sourceSearchQuery = '';
+
+  // Tek Bölüm AI Düzenleme Önerisi Durumu
+  aiEditInstruction = '';
+  isSuggestingEdit = false;
+  aiEditError = '';
+  aiSuggestion: SuggestEpisodeEditResponseDto | null = null;
+  aiAppliedNotice = '';
+  preAiEditBackup: {
+    calismaBasligi: string;
+    kanca: string;
+    hedefSureDk: number;
+    anaFikir: string;
+    konularText: string;
+    sahneIskeleti: SeriesSceneOutlineItemDto[];
+  } | null = null;
 
   editForm: {
     bolumNo: number;
@@ -284,6 +302,7 @@ export class SeriesMapComponent {
     this.isNewEpisode = false;
     this.saveError = '';
     this.sourceSearchQuery = '';
+    this.resetAiSuggestionState();
 
     const sahneler = this.getSahneIskeleti(b);
     this.editForm = {
@@ -309,6 +328,7 @@ export class SeriesMapComponent {
     this.isNewEpisode = true;
     this.saveError = '';
     this.sourceSearchQuery = '';
+    this.resetAiSuggestionState();
 
     this.editForm = {
       bolumNo: nextNo,
@@ -332,8 +352,140 @@ export class SeriesMapComponent {
   }
 
   closeEditModal() {
-    if (this.isSaving) return;
+    if (this.isSaving || this.isSuggestingEdit) return;
     this.isEditModalOpen = false;
+    this.resetAiSuggestionState();
+  }
+
+  private resetAiSuggestionState() {
+    this.aiEditInstruction = '';
+    this.isSuggestingEdit = false;
+    this.aiEditError = '';
+    this.aiSuggestion = null;
+    this.aiAppliedNotice = '';
+    this.preAiEditBackup = null;
+  }
+
+  private buildCurrentEpisodeSnapshot(): EpisodeEditSnapshotDto {
+    const konular = (this.editForm.konularText || '')
+      .split(/\r?\n/)
+      .map(s => s.trim())
+      .filter(Boolean);
+
+    return {
+      calismaBasligi: (this.editForm.calismaBasligi || '').trim(),
+      hedefSureDk: Math.max(2, Math.round(Number(this.editForm.hedefSureDk) || 15)),
+      kanca: (this.editForm.kanca || '').trim(),
+      anaFikir: (this.editForm.anaFikir || '').trim(),
+      konular,
+      sahneIskeleti: (this.editForm.sahneIskeleti || []).map((s, idx) => ({
+        sahneNo: idx + 1,
+        baslik: String(s.baslik || `Sahne ${idx + 1}`).trim(),
+        tahminiSureDk: Math.max(1, Math.round(Number(s.tahminiSureDk) || 3)),
+        aciklamaVeArgumanlar: String(s.aciklamaVeArgumanlar || '').trim(),
+        atananKaynakKodlari: [...(s.atananKaynakKodlari || [])]
+      }))
+    };
+  }
+
+  requestAiEpisodeEditSuggestion(refinePrevious = false) {
+    if (this.readonly || this.isSuggestingEdit) return;
+    const talimat = (this.aiEditInstruction || '').trim();
+    if (!talimat) {
+      this.aiEditError = 'Lütfen bu bölümde ne eklemek veya değiştirmek istediğinizi kısaca yazın.';
+      return;
+    }
+    if (!this.contentRequestId || !this.plan?.planNo) {
+      this.aiEditError = 'Plan bilgisi eksik; lütfen sayfayı yenileyip tekrar deneyin.';
+      return;
+    }
+
+    this.isSuggestingEdit = true;
+    this.aiEditError = '';
+    this.aiAppliedNotice = '';
+
+    const payload: SuggestEpisodeEditRequestDto = {
+      talimat,
+      mevcutBolum: this.buildCurrentEpisodeSnapshot(),
+      oncekiOneriOzeti: refinePrevious && this.aiSuggestion ? this.aiSuggestion.oneriOzeti : null,
+      oncekiOnerilenBolum: refinePrevious && this.aiSuggestion ? this.aiSuggestion.onerilenBolum : null
+    };
+
+    this.apiService
+      .suggestEpisodeEdit(this.contentRequestId, this.plan.planNo, this.editForm.bolumNo, payload)
+      .subscribe({
+        next: (res) => {
+          this.isSuggestingEdit = false;
+          this.aiSuggestion = res;
+          this.aiEditInstruction = '';
+        },
+        error: (err) => {
+          console.error('Bölüm önerisi hatası:', err);
+          this.isSuggestingEdit = false;
+          this.aiEditError =
+            err?.error?.mesaj || err?.message || 'Yapay zeka önerisi hazırlanırken bir hata oluştu.';
+        }
+      });
+  }
+
+  applyAiSuggestionToForm() {
+    const proposed = this.aiSuggestion?.onerilenBolum;
+    if (!proposed) return;
+
+    this.preAiEditBackup = {
+      calismaBasligi: this.editForm.calismaBasligi,
+      kanca: this.editForm.kanca,
+      hedefSureDk: this.editForm.hedefSureDk,
+      anaFikir: this.editForm.anaFikir,
+      konularText: this.editForm.konularText,
+      sahneIskeleti: (this.editForm.sahneIskeleti || []).map(s => ({
+        ...s,
+        atananKaynakKodlari: [...(s.atananKaynakKodlari || [])]
+      }))
+    };
+
+    this.editForm.calismaBasligi = proposed.calismaBasligi || this.editForm.calismaBasligi;
+    this.editForm.hedefSureDk = Number(proposed.hedefSureDk) || this.editForm.hedefSureDk;
+    this.editForm.kanca = proposed.kanca || this.editForm.kanca;
+    this.editForm.anaFikir = proposed.anaFikir || this.editForm.anaFikir;
+    if (Array.isArray(proposed.konular) && proposed.konular.length > 0) {
+      this.editForm.konularText = proposed.konular.join('\n');
+    }
+    if (Array.isArray(proposed.sahneIskeleti) && proposed.sahneIskeleti.length > 0) {
+      this.editForm.sahneIskeleti = proposed.sahneIskeleti.map((s, idx) => ({
+        sahneNo: idx + 1,
+        baslik: s.baslik || `Sahne ${idx + 1}`,
+        tahminiSureDk: Math.max(1, Number(s.tahminiSureDk) || 3),
+        aciklamaVeArgumanlar: s.aciklamaVeArgumanlar || '',
+        atananKaynakKodlari: [...(s.atananKaynakKodlari || [])]
+      }));
+    }
+
+    this.aiSuggestion = null;
+    this.aiEditError = '';
+    this.aiAppliedNotice =
+      'Öneri aşağıdaki form alanlarına aktarıldı (kaynak seçimleriniz korundu). İncelendikten sonra "Değişiklikleri Kaydet" butonuna basabilirsiniz.';
+  }
+
+  undoAiAppliedSuggestion() {
+    if (!this.preAiEditBackup) return;
+    const backup = this.preAiEditBackup;
+    this.editForm.calismaBasligi = backup.calismaBasligi;
+    this.editForm.kanca = backup.kanca;
+    this.editForm.hedefSureDk = backup.hedefSureDk;
+    this.editForm.anaFikir = backup.anaFikir;
+    this.editForm.konularText = backup.konularText;
+    this.editForm.sahneIskeleti = backup.sahneIskeleti.map(s => ({
+      ...s,
+      atananKaynakKodlari: [...(s.atananKaynakKodlari || [])]
+    }));
+    this.preAiEditBackup = null;
+    this.aiAppliedNotice = '';
+  }
+
+  dismissAiSuggestion() {
+    this.aiSuggestion = null;
+    this.aiEditError = '';
   }
 
   addSceneToEditForm() {

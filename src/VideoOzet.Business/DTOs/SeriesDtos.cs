@@ -272,3 +272,38 @@ public class EpisodeContinuityLedgerDto
     public string SonCumleGecisNotu { get; set; } = string.Empty;
 }
 
+public class EpisodeEditSnapshotDto
+{
+    public string CalismaBasligi { get; set; } = string.Empty;
+    [System.Text.Json.Serialization.JsonConverter(typeof(FlexibleRoundedIntJsonConverter))]
+    public int HedefSureDk { get; set; } = 15;
+    public string Kanca { get; set; } = string.Empty;
+    public string AnaFikir { get; set; } = string.Empty;
+    public List<string> Konular { get; set; } = new();
+    public List<SeriesSceneOutlineItemDto> SahneIskeleti { get; set; } = new();
+}
+
+public class SuggestEpisodeEditRequestDto
+{
+    public string Talimat { get; set; } = string.Empty;
+    public EpisodeEditSnapshotDto MevcutBolum { get; set; } = new();
+    public string? OncekiOneriOzeti { get; set; }
+    public EpisodeEditSnapshotDto? OncekiOnerilenBolum { get; set; }
+}
+
+public class EpisodeEditChangeItemDto
+{
+    public string Alan { get; set; } = string.Empty;
+    public string Islem { get; set; } = "Güncelleme";
+    public string Aciklama { get; set; } = string.Empty;
+    public string OncekiOzet { get; set; } = string.Empty;
+    public string YeniOzet { get; set; } = string.Empty;
+}
+
+public class SuggestEpisodeEditResponseDto
+{
+    public string OneriOzeti { get; set; } = string.Empty;
+    public List<EpisodeEditChangeItemDto> Degisiklikler { get; set; } = new();
+    public EpisodeEditSnapshotDto OnerilenBolum { get; set; } = new();
+}
+

@@ -1572,6 +1572,51 @@ public class SeriesController : ControllerBase
         return Ok(new { OnerilenUretimTalimati = suggested });
     }
 
+    /// <summary>
+    /// Açık olan tek bir bölüm için veritabanını değiştirmeden hızlı AI düzenleme/ekleme önerisi üretir.
+    /// </summary>
+    [HttpPost("api/series-requests/{id:guid}/plans/{planNo:int}/episodes/{bolumNo:int}/suggest-edit")]
+    public async Task<IActionResult> SuggestEpisodeEdit(
+        Guid id,
+        int planNo,
+        int bolumNo,
+        [FromBody] SuggestEpisodeEditRequestDto? dto,
+        CancellationToken ct = default)
+    {
+        if (dto == null || string.IsNullOrWhiteSpace(dto.Talimat))
+            return BadRequest(new { Mesaj = "Düzenleme/ekleme talimatı boş olamaz." });
+
+        if (dto.MevcutBolum == null)
+            return BadRequest(new { Mesaj = "Mevcut bölüm bilgileri gönderilmelidir." });
+
+        var request = await _dbContext.ContentRequests
+            .AsNoTracking()
+            .Where(x => x.Id == id)
+            .Select(x => new { x.Id, x.Konu, x.EkTonTalimati })
+            .FirstOrDefaultAsync(ct);
+
+        if (request == null)
+            return NotFound(new { Mesaj = "İçerik talebi bulunamadı." });
+
+        var assistant = ResolvePlanningBriefAssistant();
+        if (assistant == null)
+            return StatusCode(503, new { Mesaj = "AI öneri servisi şu anda kullanılamıyor." });
+
+        try
+        {
+            var result = await assistant.SuggestEpisodeEditAsync(request.Konu, request.EkTonTalimati, dto, ct);
+            return Ok(result);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return StatusCode(502, new { Mesaj = ex.Message });
+        }
+    }
+
     private IPlanningBriefAssistantService? ResolvePlanningBriefAssistant()
     {
         if (_planningBriefAssistant != null)

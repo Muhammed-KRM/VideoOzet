@@ -54,6 +54,36 @@ export interface UpdatePlanDto {
   bolumler: UpdateEpisodeItemDto[];
 }
 
+export interface EpisodeEditSnapshotDto {
+  calismaBasligi: string;
+  hedefSureDk: number;
+  kanca: string;
+  anaFikir: string;
+  konular: string[];
+  sahneIskeleti: SeriesSceneOutlineItemDto[];
+}
+
+export interface EpisodeEditChangeItemDto {
+  alan: string;
+  islem: string;
+  aciklama: string;
+  oncekiOzet: string;
+  yeniOzet: string;
+}
+
+export interface SuggestEpisodeEditRequestDto {
+  talimat: string;
+  mevcutBolum: EpisodeEditSnapshotDto;
+  oncekiOneriOzeti?: string | null;
+  oncekiOnerilenBolum?: EpisodeEditSnapshotDto | null;
+}
+
+export interface SuggestEpisodeEditResponseDto {
+  oneriOzeti: string;
+  degisiklikler: EpisodeEditChangeItemDto[];
+  onerilenBolum: EpisodeEditSnapshotDto;
+}
+
 @Injectable({
   providedIn: 'root'
 })
@@ -248,6 +278,18 @@ export class ApiService {
     return this.http.post<{ onerilenUretimTalimati: string }>(
       `${this.baseUrl}/series-requests/${id}/plans/${planNo}/suggest-directive`,
       {}
+    );
+  }
+
+  suggestEpisodeEdit(
+    id: string,
+    planNo: number,
+    bolumNo: number,
+    payload: SuggestEpisodeEditRequestDto
+  ): Observable<SuggestEpisodeEditResponseDto> {
+    return this.http.post<SuggestEpisodeEditResponseDto>(
+      `${this.baseUrl}/series-requests/${id}/plans/${planNo}/episodes/${bolumNo}/suggest-edit`,
+      payload
     );
   }
 

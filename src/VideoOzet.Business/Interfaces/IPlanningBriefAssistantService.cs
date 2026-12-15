@@ -27,4 +27,11 @@ public interface IPlanningBriefAssistantService
         string? hedefKitle,
         IReadOnlyList<SuggestedDirectiveEpisodeSummaryDto> episodes,
         CancellationToken ct = default);
+
+    Task<SuggestEpisodeEditResponseDto> SuggestEpisodeEditAsync(
+        string? courseTopic,
+        string? toneInstruction,
+        SuggestEpisodeEditRequestDto request,
+        CancellationToken ct = default)
+        => throw new System.NotSupportedException("Bölüm düzenleme önerisi desteklenmiyor.");
 }

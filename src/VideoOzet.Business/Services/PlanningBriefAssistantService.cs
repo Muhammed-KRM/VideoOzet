@@ -21,6 +21,7 @@ public class PlanningBriefAssistantService : IPlanningBriefAssistantService
     private const int SplitTimeoutSeconds = 25;
     private const int QueryExtractTimeoutSeconds = 20;
     private const int SuggestDirectiveTimeoutSeconds = 30;
+    private const int SuggestEpisodeEditTimeoutSeconds = 75;
     private const int MaxRagQueries = 14;
 
     private static readonly Regex MetaLineRegex = new(
@@ -299,6 +300,476 @@ public class PlanningBriefAssistantService : IPlanningBriefAssistantService
         return BuildDeterministicProductionDirective(odak, planlamaBrifi, ekTonTalimati, hedefKitle, epList);
     }
 
+    public async Task<SuggestEpisodeEditResponseDto> SuggestEpisodeEditAsync(
+        string? courseTopic,
+        string? toneInstruction,
+        SuggestEpisodeEditRequestDto request,
+        CancellationToken ct = default)
+    {
+        if (request == null || string.IsNullOrWhiteSpace(request.Talimat))
+            throw new ArgumentException("Düzenleme talimatı boş olamaz.", nameof(request));
+
+        if (request.MevcutBolum == null)
+            throw new ArgumentException("Mevcut bölüm bilgileri gereklidir.", nameof(request));
+
+        var baseEpisode = request.OncekiOnerilenBolum ?? request.MevcutBolum;
+        // Prompt içinde kaynak dosya adlarını taşıyıp LLM'e geri yazdırmaya gerek yok; C# tarafında korunur.
+        var baseJson = JsonSerializer.Serialize(new
+        {
+            calismaBasligi = baseEpisode.CalismaBasligi,
+            hedefSureDk = baseEpisode.HedefSureDk,
+            kanca = baseEpisode.Kanca,
+            anaFikir = baseEpisode.AnaFikir,
+            konular = (baseEpisode.Konular ?? new List<string>()).Take(20).ToList(),
+            sahneIskeleti = (baseEpisode.SahneIskeleti ?? new List<SeriesSceneOutlineItemDto>())
+                .Select((s, idx) => new
+                {
+                    sahneNo = s.SahneNo > 0 ? s.SahneNo : idx + 1,
+                    baslik = s.Baslik,
+                    tahminiSureDk = s.TahminiSureDk,
+                    aciklamaVeArgumanlar = s.AciklamaVeArgumanlar
+                })
+                .ToList()
+        }, new JsonSerializerOptions
+        {
+            WriteIndented = false,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        });
+
+        var prevSummaryNote = !string.IsNullOrWhiteSpace(request.OncekiOneriOzeti)
+            ? $"\nÖNCEKİ ÖNERİ ÖZETİ (kullanıcı bunun üzerine revize istiyor): {request.OncekiOneriOzeti.Trim()}"
+            : string.Empty;
+
+        var prompt = $$"""
+            Sen VideoOzet video planı baş editörüsün. Kullanıcı açık olan TEK BİR BÖLÜM üzerinde değişiklik/ekleme fikri soruyor.
+            Hız için TÜM bölümü baştan yazma; SADECE değiştirmek/eklemek istediğin alanları `yama` içinde döndür!
+
+            BAĞLAM:
+            - Eğitim Konusu: {{(string.IsNullOrWhiteSpace(courseTopic) ? "Genel" : courseTopic.Trim())}}
+            - Üslup / Ton: {{(string.IsNullOrWhiteSpace(toneInstruction) ? "(Standart belgesel / anlatı dili)" : Truncate(toneInstruction.Trim(), 350))}}{{prevSummaryNote}}
+
+            MEVCUT BÖLÜM (JSON):
+            {{baseJson}}
+
+            KULLANICININ İSTEĞİ / EKLEMEK İSTEDİĞİ VURGU:
+            {{request.Talimat.Trim()}}
+
+            KRİTİK KURALLAR:
+            1. YALNIZCA değişen alanları doldur; değişmeyen scalar alanları `null`, yeni eklenmeyen konuları `[]` bırak ve DOKUNMADIĞIN sahneleri `degisenSahneler` içine KOYMA!
+            2. Bir sahneyi güncellerken o sahnenin mevcut güçlü argümanlarını koruyup kullanıcının istediği vurguyu doğal biçimde ekle veya güncelle. Yeni sahne eklemek istersen `sahneNo` olarak sondaki numarayı ver.
+            3. `degisiklikler` dizisinde sadece gerçekten değiştirdiğin veya eklediğin alanları listele (`alan`, `islem` ["Ekleme"|"Güncelleme"|"Yeni Sahne"|"Silme"], `aciklama`, `oncekiOzet`, `yeniOzet`).
+            4. Tüm string değerleri tek satırda yaz (kaçışsız satır sonu kullanma) ve SADECE geçerli saf JSON döndür (```json bloğu ekleme):
+            {
+              "oneriOzeti": "Kullanıcıya 1-2 cümlelik net Türkçe özet: neyi neden ve nereye önerdiğin.",
+              "degisiklikler": [
+                {
+                  "alan": "Sahne 7",
+                  "islem": "Ekleme",
+                  "aciklama": "Neden buraya eklendiği",
+                  "oncekiOzet": "İlgili önceki cümle veya kısa özet",
+                  "yeniOzet": "Önerilen eklenmiş/güncel metin"
+                }
+              ],
+              "yama": {
+                "calismaBasligi": null,
+                "hedefSureDk": null,
+                "kanca": null,
+                "anaFikir": null,
+                "eklenecekKonular": ["Sadece yeni konu başlığı varsa yaz, yoksa boş dizi"],
+                "degisenSahneler": [
+                  {
+                    "sahneNo": 7,
+                    "baslik": "Sahne başlığı",
+                    "tahminiSureDk": 5,
+                    "aciklamaVeArgumanlar": "Mevcut içeriği koruyarak güncellenmiş tam sahne açıklaması"
+                  }
+                ],
+                "silinecekSahneNolari": []
+              }
+            }
+            """;
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(SuggestEpisodeEditTimeoutSeconds));
+
+        var rawResponse = await _synthesisProvider.AskStudioQuestionAsync(prompt, timeoutCts.Token);
+        if (IsMockOrEmptyResponse(rawResponse))
+        {
+            throw new InvalidOperationException("Yapay zeka geçerli bir bölüm önerisi döndürmedi; lütfen bağlantıyı kontrol edip tekrar deneyin.");
+        }
+
+        var doc = LlmJson.Deserialize<JsonElement>(rawResponse);
+        if (doc.ValueKind != JsonValueKind.Object)
+        {
+            throw new InvalidOperationException("Yapay zeka yanıtı beklenen JSON formatında değil; lütfen tekrar deneyin.");
+        }
+
+        var summary = ReadCaseInsensitiveString(doc, "oneriOzeti").Trim();
+        var changes = ParseEpisodeEditChanges(doc);
+        var patchObj = TryGetCaseInsensitiveProperty(doc, "yama");
+        var proposedObj = TryGetCaseInsensitiveProperty(doc, "onerilenBolum");
+
+        var mergedEpisode = patchObj is { ValueKind: JsonValueKind.Object }
+            ? ApplyEpisodePatch(baseEpisode, patchObj.Value)
+            : MergeProposedEpisode(baseEpisode, proposedObj);
+
+        if (changes.Count == 0)
+        {
+            changes = BuildDeterministicEpisodeDiff(baseEpisode, mergedEpisode);
+        }
+
+        if (string.IsNullOrWhiteSpace(summary))
+        {
+            summary = changes.Count > 0
+                ? $"İsteğiniz doğrultusunda {changes.Count} alanda hedefli düzenleme önerisi hazırlandı."
+                : "Mevcut bölüm yapısını koruyacak şekilde öneri hazırlandı.";
+        }
+
+        return new SuggestEpisodeEditResponseDto
+        {
+            OneriOzeti = summary,
+            Degisiklikler = changes,
+            OnerilenBolum = mergedEpisode
+        };
+    }
+
+    private static EpisodeEditSnapshotDto ApplyEpisodePatch(
+        EpisodeEditSnapshotDto baseEpisode,
+        JsonElement patchObj)
+    {
+        var mergedTopics = (baseEpisode.Konular ?? new List<string>())
+            .Where(k => !string.IsNullOrWhiteSpace(k))
+            .Select(k => k.Trim())
+            .ToList();
+
+        var mergedScenes = (baseEpisode.SahneIskeleti ?? new List<SeriesSceneOutlineItemDto>())
+            .Select((s, i) => new SeriesSceneOutlineItemDto
+            {
+                SahneNo = s.SahneNo > 0 ? s.SahneNo : i + 1,
+                Baslik = s.Baslik ?? string.Empty,
+                TahminiSureDk = Math.Max(1, s.TahminiSureDk),
+                AciklamaVeArgumanlar = s.AciklamaVeArgumanlar ?? string.Empty,
+                AtananKaynakKodlari = s.AtananKaynakKodlari?.ToList() ?? new List<string>()
+            })
+            .ToList();
+
+        var newTitle = ReadCaseInsensitiveString(patchObj, "calismaBasligi").Trim();
+        var newHook = ReadCaseInsensitiveString(patchObj, "kanca").Trim();
+        var newThesis = ReadCaseInsensitiveString(patchObj, "anaFikir").Trim();
+        var newDur = ReadCaseInsensitiveInt(patchObj, "hedefSureDk", baseEpisode.HedefSureDk);
+
+        var fullTopics = ReadCaseInsensitiveStringArray(patchObj, "konular");
+        if (fullTopics.Count > 0)
+        {
+            mergedTopics = fullTopics;
+        }
+        else
+        {
+            var addedTopics = ReadCaseInsensitiveStringArray(patchObj, "eklenecekKonular");
+            foreach (var t in addedTopics)
+            {
+                if (!mergedTopics.Any(x => string.Equals(x, t, StringComparison.OrdinalIgnoreCase)))
+                    mergedTopics.Add(t);
+            }
+        }
+
+        var deleteNos = new HashSet<int>();
+        var deleteProp = TryGetCaseInsensitiveProperty(patchObj, "silinecekSahneNolari");
+        if (deleteProp is { ValueKind: JsonValueKind.Array } delArr)
+        {
+            foreach (var el in delArr.EnumerateArray())
+            {
+                if (el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out var dn) && dn > 0)
+                    deleteNos.Add(dn);
+            }
+        }
+
+        var changedProp = TryGetCaseInsensitiveProperty(patchObj, "degisenSahneler");
+        if (changedProp is { ValueKind: JsonValueKind.Array } chArr)
+        {
+            foreach (var item in chArr.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+
+                int targetNo = ReadCaseInsensitiveInt(item, "sahneNo", 0);
+                var sTitle = ReadCaseInsensitiveString(item, "baslik").Trim();
+                int sDur = ReadCaseInsensitiveInt(item, "tahminiSureDk", 0);
+                var sArg = ReadCaseInsensitiveString(item, "aciklamaVeArgumanlar").Trim();
+
+                var existing = targetNo > 0
+                    ? mergedScenes.FirstOrDefault(s => s.SahneNo == targetNo)
+                    : null;
+
+                if (existing != null)
+                {
+                    if (!string.IsNullOrWhiteSpace(sTitle)) existing.Baslik = sTitle;
+                    if (sDur > 0) existing.TahminiSureDk = sDur;
+                    if (!string.IsNullOrWhiteSpace(sArg)) existing.AciklamaVeArgumanlar = sArg;
+                }
+                else if (!string.IsNullOrWhiteSpace(sTitle) || !string.IsNullOrWhiteSpace(sArg))
+                {
+                    mergedScenes.Add(new SeriesSceneOutlineItemDto
+                    {
+                        SahneNo = targetNo > 0 ? targetNo : mergedScenes.Count + 1,
+                        Baslik = string.IsNullOrWhiteSpace(sTitle) ? $"Sahne {mergedScenes.Count + 1}" : sTitle,
+                        TahminiSureDk = Math.Max(1, sDur > 0 ? sDur : 4),
+                        AciklamaVeArgumanlar = sArg,
+                        AtananKaynakKodlari = new List<string>()
+                    });
+                }
+            }
+        }
+
+        if (deleteNos.Count > 0)
+        {
+            mergedScenes = mergedScenes.Where(s => !deleteNos.Contains(s.SahneNo)).ToList();
+        }
+
+        for (int i = 0; i < mergedScenes.Count; i++)
+        {
+            mergedScenes[i].SahneNo = i + 1;
+        }
+
+        return new EpisodeEditSnapshotDto
+        {
+            CalismaBasligi = string.IsNullOrWhiteSpace(newTitle) ? baseEpisode.CalismaBasligi : newTitle,
+            HedefSureDk = Math.Max(2, newDur > 0 ? newDur : baseEpisode.HedefSureDk),
+            Kanca = string.IsNullOrWhiteSpace(newHook) ? baseEpisode.Kanca : newHook,
+            AnaFikir = string.IsNullOrWhiteSpace(newThesis) ? baseEpisode.AnaFikir : newThesis,
+            Konular = mergedTopics,
+            SahneIskeleti = mergedScenes
+        };
+    }
+
+    private static EpisodeEditSnapshotDto MergeProposedEpisode(
+        EpisodeEditSnapshotDto baseEpisode,
+        JsonElement? proposedObj)
+    {
+        var baseTopics = (baseEpisode.Konular ?? new List<string>())
+            .Where(k => !string.IsNullOrWhiteSpace(k))
+            .Select(k => k.Trim())
+            .ToList();
+
+        var baseScenes = (baseEpisode.SahneIskeleti ?? new List<SeriesSceneOutlineItemDto>())
+            .Select((s, i) => new SeriesSceneOutlineItemDto
+            {
+                SahneNo = s.SahneNo > 0 ? s.SahneNo : i + 1,
+                Baslik = s.Baslik ?? string.Empty,
+                TahminiSureDk = Math.Max(1, s.TahminiSureDk),
+                AciklamaVeArgumanlar = s.AciklamaVeArgumanlar ?? string.Empty,
+                AtananKaynakKodlari = s.AtananKaynakKodlari?.ToList() ?? new List<string>()
+            })
+            .ToList();
+
+        if (proposedObj == null || proposedObj.Value.ValueKind != JsonValueKind.Object)
+        {
+            return new EpisodeEditSnapshotDto
+            {
+                CalismaBasligi = baseEpisode.CalismaBasligi,
+                HedefSureDk = Math.Max(2, baseEpisode.HedefSureDk),
+                Kanca = baseEpisode.Kanca,
+                AnaFikir = baseEpisode.AnaFikir,
+                Konular = baseTopics,
+                SahneIskeleti = baseScenes
+            };
+        }
+
+        var obj = proposedObj.Value;
+        var title = ReadCaseInsensitiveString(obj, "calismaBasligi").Trim();
+        var hook = ReadCaseInsensitiveString(obj, "kanca").Trim();
+        var thesis = ReadCaseInsensitiveString(obj, "anaFikir").Trim();
+        var duration = ReadCaseInsensitiveInt(obj, "hedefSureDk", baseEpisode.HedefSureDk);
+        var topics = ReadCaseInsensitiveStringArray(obj, "konular");
+
+        var parsedScenes = new List<SeriesSceneOutlineItemDto>();
+        var scenesProp = TryGetCaseInsensitiveProperty(obj, "sahneIskeleti");
+        if (scenesProp is { ValueKind: JsonValueKind.Array } scenesArr)
+        {
+            int idx = 0;
+            foreach (var item in scenesArr.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                idx++;
+
+                int rawNo = ReadCaseInsensitiveInt(item, "sahneNo", idx);
+                var sTitle = ReadCaseInsensitiveString(item, "baslik").Trim();
+                int sDur = Math.Max(1, ReadCaseInsensitiveInt(item, "tahminiSureDk", 3));
+                var sArg = ReadCaseInsensitiveString(item, "aciklamaVeArgumanlar").Trim();
+                var sSources = ReadCaseInsensitiveStringArray(item, "atananKaynakKodlari");
+
+                var matchedBase = baseScenes.FirstOrDefault(b => b.SahneNo == rawNo)
+                    ?? (!string.IsNullOrWhiteSpace(sTitle)
+                        ? baseScenes.FirstOrDefault(b => string.Equals(b.Baslik.Trim(), sTitle, StringComparison.OrdinalIgnoreCase))
+                        : null);
+
+                if (sSources.Count == 0 && matchedBase?.AtananKaynakKodlari?.Count > 0)
+                {
+                    sSources = matchedBase.AtananKaynakKodlari.ToList();
+                }
+
+                parsedScenes.Add(new SeriesSceneOutlineItemDto
+                {
+                    SahneNo = idx,
+                    Baslik = string.IsNullOrWhiteSpace(sTitle) ? (matchedBase?.Baslik ?? $"Sahne {idx}") : sTitle,
+                    TahminiSureDk = sDur,
+                    AciklamaVeArgumanlar = string.IsNullOrWhiteSpace(sArg) ? (matchedBase?.AciklamaVeArgumanlar ?? string.Empty) : sArg,
+                    AtananKaynakKodlari = sSources
+                });
+            }
+        }
+
+        return new EpisodeEditSnapshotDto
+        {
+            CalismaBasligi = string.IsNullOrWhiteSpace(title) ? baseEpisode.CalismaBasligi : title,
+            HedefSureDk = Math.Max(2, duration),
+            Kanca = string.IsNullOrWhiteSpace(hook) ? baseEpisode.Kanca : hook,
+            AnaFikir = string.IsNullOrWhiteSpace(thesis) ? baseEpisode.AnaFikir : thesis,
+            Konular = topics.Count > 0 ? topics : baseTopics,
+            SahneIskeleti = parsedScenes.Count > 0 ? parsedScenes : baseScenes
+        };
+    }
+
+    private static List<EpisodeEditChangeItemDto> ParseEpisodeEditChanges(JsonElement doc)
+    {
+        var list = new List<EpisodeEditChangeItemDto>();
+        var arrProp = TryGetCaseInsensitiveProperty(doc, "degisiklikler");
+        if (arrProp is not { ValueKind: JsonValueKind.Array } arr)
+            return list;
+
+        foreach (var item in arr.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            var alan = ReadCaseInsensitiveString(item, "alan").Trim();
+            var yeni = ReadCaseInsensitiveString(item, "yeniOzet").Trim();
+            var aciklama = ReadCaseInsensitiveString(item, "aciklama").Trim();
+            if (string.IsNullOrWhiteSpace(alan) && string.IsNullOrWhiteSpace(yeni) && string.IsNullOrWhiteSpace(aciklama))
+                continue;
+
+            var islem = ReadCaseInsensitiveString(item, "islem").Trim();
+            list.Add(new EpisodeEditChangeItemDto
+            {
+                Alan = string.IsNullOrWhiteSpace(alan) ? "Bölüm Planı" : alan,
+                Islem = string.IsNullOrWhiteSpace(islem) ? "Güncelleme" : islem,
+                Aciklama = aciklama,
+                OncekiOzet = ReadCaseInsensitiveString(item, "oncekiOzet").Trim(),
+                YeniOzet = yeni
+            });
+        }
+
+        return list;
+    }
+
+    private static List<EpisodeEditChangeItemDto> BuildDeterministicEpisodeDiff(
+        EpisodeEditSnapshotDto before,
+        EpisodeEditSnapshotDto after)
+    {
+        var diffs = new List<EpisodeEditChangeItemDto>();
+
+        if (!string.Equals(before.CalismaBasligi?.Trim(), after.CalismaBasligi?.Trim(), StringComparison.Ordinal))
+        {
+            diffs.Add(new EpisodeEditChangeItemDto
+            {
+                Alan = "Çalışma Başlığı",
+                Islem = "Güncelleme",
+                Aciklama = "Başlık güncellendi.",
+                OncekiOzet = Truncate(before.CalismaBasligi ?? string.Empty, 160),
+                YeniOzet = after.CalismaBasligi ?? string.Empty
+            });
+        }
+
+        if (!string.Equals(before.Kanca?.Trim(), after.Kanca?.Trim(), StringComparison.Ordinal))
+        {
+            diffs.Add(new EpisodeEditChangeItemDto
+            {
+                Alan = "Açılış Kancası",
+                Islem = "Güncelleme",
+                Aciklama = "Açılış kancası güncellendi.",
+                OncekiOzet = Truncate(before.Kanca ?? string.Empty, 180),
+                YeniOzet = after.Kanca ?? string.Empty
+            });
+        }
+
+        if (!string.Equals(before.AnaFikir?.Trim(), after.AnaFikir?.Trim(), StringComparison.Ordinal))
+        {
+            diffs.Add(new EpisodeEditChangeItemDto
+            {
+                Alan = "Ana Fikir",
+                Islem = "Güncelleme",
+                Aciklama = "Bölüm ana fikri güncellendi.",
+                OncekiOzet = Truncate(before.AnaFikir ?? string.Empty, 200),
+                YeniOzet = after.AnaFikir ?? string.Empty
+            });
+        }
+
+        var beforeScenes = before.SahneIskeleti ?? new List<SeriesSceneOutlineItemDto>();
+        var afterScenes = after.SahneIskeleti ?? new List<SeriesSceneOutlineItemDto>();
+
+        for (int i = 0; i < afterScenes.Count; i++)
+        {
+            var a = afterScenes[i];
+            if (i >= beforeScenes.Count)
+            {
+                diffs.Add(new EpisodeEditChangeItemDto
+                {
+                    Alan = $"Sahne {i + 1}",
+                    Islem = "Yeni Sahne",
+                    Aciklama = a.Baslik,
+                    OncekiOzet = string.Empty,
+                    YeniOzet = $"{a.Baslik} ({a.TahminiSureDk} dk): {Truncate(a.AciklamaVeArgumanlar ?? string.Empty, 220)}"
+                });
+                continue;
+            }
+
+            var b = beforeScenes[i];
+            if (!string.Equals(b.Baslik?.Trim(), a.Baslik?.Trim(), StringComparison.Ordinal) ||
+                !string.Equals(b.AciklamaVeArgumanlar?.Trim(), a.AciklamaVeArgumanlar?.Trim(), StringComparison.Ordinal) ||
+                b.TahminiSureDk != a.TahminiSureDk)
+            {
+                diffs.Add(new EpisodeEditChangeItemDto
+                {
+                    Alan = $"Sahne {i + 1}",
+                    Islem = "Güncelleme",
+                    Aciklama = a.Baslik,
+                    OncekiOzet = Truncate(b.AciklamaVeArgumanlar ?? string.Empty, 180),
+                    YeniOzet = $"{a.Baslik} ({a.TahminiSureDk} dk): {a.AciklamaVeArgumanlar}"
+                });
+            }
+        }
+
+        return diffs;
+    }
+
+    private static JsonElement? TryGetCaseInsensitiveProperty(JsonElement obj, string propertyName)
+    {
+        if (obj.ValueKind != JsonValueKind.Object)
+            return null;
+
+        foreach (var prop in obj.EnumerateObject())
+        {
+            if (string.Equals(prop.Name, propertyName, StringComparison.OrdinalIgnoreCase))
+                return prop.Value;
+        }
+        return null;
+    }
+
+    private static int ReadCaseInsensitiveInt(JsonElement obj, string propertyName, int fallback)
+    {
+        var prop = TryGetCaseInsensitiveProperty(obj, propertyName);
+        if (prop == null)
+            return fallback;
+
+        if (prop.Value.ValueKind == JsonValueKind.Number && prop.Value.TryGetInt32(out var iv))
+            return iv;
+
+        if (prop.Value.ValueKind == JsonValueKind.Number && prop.Value.TryGetDouble(out var dv))
+            return (int)Math.Round(dv);
+
+        if (prop.Value.ValueKind == JsonValueKind.String && int.TryParse(prop.Value.GetString(), out var parsed))
+            return parsed;
+
+        return fallback;
+    }
+
     public static SplitPromptFieldsDto SplitDeterministic(string rawPrompt)
     {
         if (string.IsNullOrWhiteSpace(rawPrompt))
@@ -506,6 +977,9 @@ public class PlanningBriefAssistantService : IPlanningBriefAssistantService
         {
             if (string.Equals(prop.Name, propertyName, StringComparison.OrdinalIgnoreCase))
             {
+                if (prop.Value.ValueKind == JsonValueKind.Null || prop.Value.ValueKind == JsonValueKind.Undefined)
+                    return string.Empty;
+
                 return prop.Value.ValueKind == JsonValueKind.String
                     ? (prop.Value.GetString() ?? string.Empty)
                     : prop.Value.ToString();

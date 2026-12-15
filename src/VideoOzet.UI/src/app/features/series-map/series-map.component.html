@@ -271,6 +271,122 @@
     <!-- Modal İçerik -->
     <div class="p-6 overflow-y-auto space-y-5 flex-1 custom-scrollbar">
 
+      <!-- AI ile Hızlı Tek Bölüm Düzenleme Önerisi -->
+      <div *ngIf="!readonly && !isNewEpisode" class="p-4 rounded-xl bg-gradient-to-br from-purple-950/45 via-indigo-950/35 to-slate-950 border border-purple-500/40 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h4 class="text-xs font-bold text-purple-200 flex items-center gap-1.5">
+              <span>✨</span> AI ile Hızlı Bölüm Düzenleme Önerisi
+            </h4>
+            <p class="text-[11px] text-slate-400 mt-0.5">
+              Sadece bu bölüm için birkaç saniyede öneri hazırlar; başka bölümlere ve kaynaklara dokunmaz, siz uygulamadan hiçbir alan değişmez.
+            </p>
+          </div>
+          <span class="px-2 py-0.5 rounded bg-purple-500/15 border border-purple-500/30 text-[10px] font-semibold text-purple-200">
+            Önizlemeli &amp; Tek Bölüm
+          </span>
+        </div>
+
+        <div class="space-y-2">
+          <textarea
+            [(ngModel)]="aiEditInstruction"
+            rows="2"
+            [disabled]="isSuggestingEdit"
+            placeholder="Örn: Sahne 6'ya gençlerin psikolojik aidiyet arayışı vurgusunu da ekleyelim, neresine nasıl yerleştirelim?"
+            class="w-full px-3 py-2 rounded-lg bg-slate-950/90 border border-purple-500/30 text-xs text-white placeholder:text-slate-500 focus:border-purple-400 focus:outline-none disabled:opacity-60"
+          ></textarea>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              (click)="requestAiEpisodeEditSuggestion(!!aiSuggestion)"
+              [disabled]="isSuggestingEdit"
+              class="px-3.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer"
+            >
+              <span *ngIf="isSuggestingEdit" class="animate-spin h-3.5 w-3.5 border-2 border-white border-t-transparent rounded-full"></span>
+              <span>
+                {{ isSuggestingEdit ? 'Öneri Hazırlanıyor...' : (aiSuggestion ? '🔄 Öneriyi Bu Nota Göre Revize Et' : '✨ Öneri Hazırla') }}
+              </span>
+            </button>
+
+            <button
+              *ngIf="aiSuggestion && !isSuggestingEdit"
+              type="button"
+              (click)="requestAiEpisodeEditSuggestion(false)"
+              class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium transition cursor-pointer"
+            >
+              ✨ Sıfırdan Yeni Öneri
+            </button>
+          </div>
+        </div>
+
+        <div *ngIf="aiEditError" class="p-2.5 rounded-lg bg-rose-950/60 border border-rose-500/40 text-xs text-rose-200">
+          ⚠️ {{ aiEditError }}
+        </div>
+
+        <!-- Öneri Önizleme Paneli -->
+        <div *ngIf="aiSuggestion" class="p-3.5 rounded-xl bg-slate-950/85 border border-purple-500/35 space-y-3">
+          <div class="space-y-1">
+            <div class="text-[11px] font-bold uppercase tracking-wider text-purple-300">AI Editör Özeti</div>
+            <p class="text-xs text-slate-200 leading-relaxed">{{ aiSuggestion.oneriOzeti }}</p>
+          </div>
+
+          <div *ngIf="aiSuggestion.degisiklikler?.length" class="space-y-2 max-h-60 overflow-y-auto pr-1">
+            <div *ngFor="let ch of aiSuggestion.degisiklikler" class="p-2.5 rounded-lg bg-slate-900 border border-slate-800 space-y-1.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-xs font-bold text-white">{{ ch.alan }}</span>
+                <span class="px-2 py-0.5 rounded text-[10px] font-bold"
+                      [ngClass]="{
+                        'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40': ch.islem === 'Ekleme',
+                        'bg-amber-500/20 text-amber-300 border border-amber-500/40': ch.islem === 'Güncelleme',
+                        'bg-purple-500/20 text-purple-300 border border-purple-500/40': ch.islem === 'Yeni Sahne',
+                        'bg-rose-500/20 text-rose-300 border border-rose-500/40': ch.islem === 'Silme'
+                      }">
+                  {{ ch.islem }}
+                </span>
+              </div>
+              <p *ngIf="ch.aciklama" class="text-[11px] text-slate-400">{{ ch.aciklama }}</p>
+              <div *ngIf="ch.oncekiOzet" class="text-[11px] text-slate-400 bg-slate-950/70 px-2.5 py-1.5 rounded border border-slate-800">
+                <span class="text-slate-500 font-semibold">Önce:</span> {{ ch.oncekiOzet }}
+              </div>
+              <div *ngIf="ch.yeniOzet" class="text-[11px] text-emerald-200 bg-emerald-950/30 px-2.5 py-1.5 rounded border border-emerald-500/30">
+                <span class="text-emerald-300 font-semibold">Öneri:</span> {{ ch.yeniOzet }}
+              </div>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-end gap-2 pt-1 border-t border-slate-800">
+            <button
+              type="button"
+              (click)="dismissAiSuggestion()"
+              class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium cursor-pointer"
+            >
+              ✕ Vazgeç
+            </button>
+            <button
+              type="button"
+              (click)="applyAiSuggestionToForm()"
+              class="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow cursor-pointer flex items-center gap-1"
+            >
+              <span>✓ Öneriyi Formlara Uygula</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Uygulama Bildirimi + Geri Al -->
+        <div *ngIf="aiAppliedNotice" class="p-2.5 rounded-lg bg-emerald-950/45 border border-emerald-500/40 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-200">
+          <span>✓ {{ aiAppliedNotice }}</span>
+          <button
+            *ngIf="preAiEditBackup"
+            type="button"
+            (click)="undoAiAppliedSuggestion()"
+            class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 text-[11px] font-semibold cursor-pointer shrink-0"
+          >
+            ↩ Önceki Hali Geri Al
+          </button>
+        </div>
+      </div>
+
       <div *ngIf="saveError" class="p-3 rounded-lg bg-rose-950/60 border border-rose-500/40 text-xs text-rose-200">
         ⚠️ {{ saveError }}
       </div>
